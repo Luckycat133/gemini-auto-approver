@@ -146,6 +146,12 @@ def _select_button(
         if len(scoped) == 1 and any(label in ALLOW_ONCE for _, label in buttons):
             row, label = scoped[0]
             return f"{snapshot_id}:{row}", label
+    # Legacy local tools present only Allow and Cancel. That pair does
+    # not offer a persistent grant. Keep it bound to the current chat.
+    if prefer and verified_local and len(buttons) == 2:
+        for row, label in buttons:
+            if label in ALLOW:
+                return f"{snapshot_id}:{row}", label
     priorities = (ALLOW_ONCE,) if prefer else AFFIRM_PRIORITY
     for priority_group in priorities:
         matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]

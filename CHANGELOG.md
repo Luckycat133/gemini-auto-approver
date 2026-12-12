@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional `--backend cua-driver` CLI backend supporting `Gemini.app` (`com.google.GeminiMacOS`) alongside the default native `AXUIElement` backend.
 
 ### Changed
+- Preserve one-step approval of legacy two-button local tool cards when the active conversation is verified.
 - When opt-in conversation approval is enabled on a verified local Mac card in a uniquely matched conversation, selects `Allow in this conversation` when available and otherwise falls back to `Allow once`, never selecting `Always allow`.
 
 ## [0.1.0] - 2026-12-11

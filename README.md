@@ -11,6 +11,7 @@ Uses only Python stdlib `ctypes` against macOS `CoreFoundation` and `Application
 - **Safety-first matching**:
   - Requires a paired Deny/Cancel button alongside Allow (`Allow once` > `Allow` > `Always allow` by default).
   - Supports opt-in conversation-scoped approval via `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` or `--prefer-conversation-allow` on `once`/`watch` (`--no-prefer-conversation-allow` overrides the env var). On a verified local Mac card in a uniquely matched conversation, selects `Allow in this conversation` when available, then falls back to `Allow once`, and never selects `Always allow` in opt-in mode.
+  - Legacy local tools may present just `Allow` and `Cancel`. With the preference enabled this pair still works for a single action in the verified current conversation.
   - Rejects destructive delete groups (`删除` / `delete`) by default.
   - Enforces same-`AXGroup` local-machine phrasing when targeting scheduled/unparsed Mac task cards (`--chat-id` or `--require-local-context`).
   - Refuses truncated AX snapshots and skips sidebar switching while `Gemini.app` is frontmost.

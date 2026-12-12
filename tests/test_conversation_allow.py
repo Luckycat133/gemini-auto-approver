@@ -113,3 +113,13 @@ def test_unverified_press_is_not_reported_as_approved():
     assert result.approved_count == 0
     report = cli._format_scan_text(result, dry_run=False)
     assert "UNVERIFIED" in report and "APPROVED" not in report
+
+
+@pytest.mark.parametrize("label", ["允许", "Allow", "允許"])
+def test_legacy_two_button_pair_stays_single_action(label):
+    old = CARD.replace("    - [21] AXButton (在此对话中允许) [actions=press]\n", "")
+    old = old.replace("允许一次", label).replace("不允许", "取消")
+    assert _choose(old, target_chat_id="c_scheduled") == ("s:22", label.casefold())
+    assert _choose(old.replace("Gemini - Scheduled", "Gemini - Other")) is None
+    assert _choose(old.replace(f"({label}，", "(始终允许，")) is None
+    assert _choose(old.replace("在您的电脑上运行", "Connect app")) is None
