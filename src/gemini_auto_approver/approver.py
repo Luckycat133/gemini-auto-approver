@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
@@ -25,28 +26,36 @@ AX_SHORTCUT_SUFFIX_RE = re.compile(
     r"[，,]\s*(?:键盘快捷键为|keyboard shortcut).*$",
     re.IGNORECASE,
 )
-AX_DELETE_GROUP_RE = re.compile(r"AXGroup\s+\([^)]*(?:删除|delete)[^)]*\)", re.IGNORECASE)
-AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"]+)"', re.MULTILINE)
+AX_DELETE_GROUP_RE = re.compile(r'AXGroup\s+[("][^\n]*(?:删除|刪除|delete)', re.IGNORECASE)
+AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"\r\n]+)"', re.MULTILINE)
 AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
 )
 NEEDS_ATTENTION_RE = re.compile(r"(?:需要注意|needs attention)", re.IGNORECASE)
-LOCAL_GROUP_HEADER_RE = re.compile(r"^(?:要运行|run\b|allow gemini to run\b)", re.IGNORECASE)
+LOCAL_GROUP_HEADER_RE = re.compile(
+    r"^(?:要运行|要允许|运行命令|执行|确认|run\b|allow gemini to\b|execute\b|confirm\b)", re.IGNORECASE
+)
 
 APPROVAL_QUERY = (
+    "在此对话中允许|在此對話中允許|Allow in this conversation|Allow in this chat|允許一次|不允許|拒绝|拒絕|"
     "tab_stop_允许|tab_stop_取消|tab_stop_不允许|tab_stop_拒绝|"
     "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
 )
-COMBINED_QUERY = f"{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
+COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|on your|在你|在您|在本机上"
 
-DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
-AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
-    frozenset({"允许一次", "allow once"}),
-    frozenset({"允许", "allow"}),
-    frozenset({"始终允许", "always allow"}),
-)
+DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "不允許", "拒絕", "cancel", "deny", "don't allow", "do not allow"})
+CONVERSATION_ALLOW = frozenset({"在此对话中允许", "在此對話中允許", "allow in this conversation", "allow in this chat"})
+ALLOW_ONCE = frozenset({"允许一次", "允許一次", "allow once"})
+ALLOW = frozenset({"允许", "允許", "allow"})
+ALWAYS_ALLOW = frozenset({"始终允许", "一律允許", "always allow"})
+AFFIRM_PRIORITY = (ALLOW_ONCE, ALLOW, ALWAYS_ALLOW)
+
+
+def prefer_conversation_allow_enabled() -> bool:
+    """Read the same opt-in switch as the Task watcher."""
+    return os.getenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class AXBackend(Protocol):
@@ -123,19 +132,22 @@ def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
     return buttons
 
 
-def find_approval_button(
-    tree_markdown: str,
+def _select_button(
+    buttons: list[tuple[int, str]],
     snapshot_id: str,
     *,
-    allow_delete_group: bool = False,
+    prefer: bool,
+    verified_local: bool,
 ) -> tuple[str, str] | None:
-    """Return (element_token, label) when a paired Allow + Cancel/Deny card is present."""
-    if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
+    if not any(label in DENY_LABELS for _, label in buttons):
         return None
-    buttons = parse_ax_buttons(tree_markdown)
-    if not any(lbl in DENY_LABELS for _, lbl in buttons):
-        return None
-    for priority_group in AFFIRM_PRIORITY:
+    if prefer and verified_local and len(buttons) == 3:
+        scoped = [(row, label) for row, label in buttons if label in CONVERSATION_ALLOW]
+        if len(scoped) == 1 and any(label in ALLOW_ONCE for _, label in buttons):
+            row, label = scoped[0]
+            return f"{snapshot_id}:{row}", label
+    priorities = (ALLOW_ONCE,) if prefer else AFFIRM_PRIORITY
+    for priority_group in priorities:
         matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
         if matches:
             row, label = matches[-1]
@@ -143,11 +155,27 @@ def find_approval_button(
     return None
 
 
+def find_approval_button(
+    tree_markdown: str,
+    snapshot_id: str,
+    *,
+    allow_delete_group: bool = False,
+    prefer_conversation_allow: bool | None = None,
+) -> tuple[str, str] | None:
+    """Match a generic prompt without granting conversation scope."""
+    if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
+        return None
+    prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
+    return _select_button(parse_ax_buttons(tree_markdown), snapshot_id, prefer=prefer, verified_local=False)
+
+
 def find_local_approval_button(
     tree_markdown: str,
     snapshot_id: str,
     *,
     allow_delete_group: bool = False,
+    prefer_conversation_allow: bool | None = None,
+    target_chat_id: str | None = None,
 ) -> tuple[str, str] | None:
     """Bind local-machine text and approval buttons to the same named AXGroup.
 
@@ -156,6 +184,10 @@ def find_local_approval_button(
     must not authorize buttons in an unrelated login/connection group.
     """
     if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
+        return None
+    prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
+    current = current_conversation_id(tree_markdown) if prefer or target_chat_id is not None else None
+    if target_chat_id is not None and current != target_chat_id:
         return None
     lines = tree_markdown.splitlines()
     groups: dict[str, list[str]] = {}
@@ -175,7 +207,13 @@ def find_local_approval_button(
     for chunks in groups.values():
         group = "\n".join(chunks)
         if LOCAL_MACHINE_CARD_RE.search(group):
-            found = find_approval_button(group, snapshot_id, allow_delete_group=allow_delete_group) or found
+            choice = _select_button(
+                parse_ax_buttons(group), snapshot_id, prefer=prefer, verified_local=current is not None
+            )
+            if choice is not None:
+                if found is not None and choice != found:
+                    return None
+                found = choice
     return found
 
 
@@ -207,6 +245,18 @@ def sidebar_title_matches(label: str, title: str) -> bool:
     return label == title or any(label.startswith(f"{left}{title}{right}") for left, right in (("“", "”"), ('"', '"')))
 
 
+def current_conversation_id(tree_markdown: str) -> str | None:
+    """Only a unique, enabled sidebar entry can bind the window to a conversation."""
+    title = extract_window_conversation_title(tree_markdown)
+    if not title:
+        return None
+    rows = parse_sidebar_conversations(tree_markdown)
+    matches = [cid for _, cid, label in rows if sidebar_title_matches(label, title)]
+    if len(matches) != 1 or sum(cid == matches[0] for _, cid, _ in rows) != 1:
+        return None
+    return matches[0]
+
+
 @dataclass(frozen=True)
 class ApproverConfig:
     """Configuration options for MacGeminiApprover."""
@@ -223,6 +273,7 @@ class ApproverConfig:
     timeout_ms: int = 20000
     max_elements: int = 2000
     max_sidebar_candidates: int = 3
+    prefer_conversation_allow: bool = field(default_factory=prefer_conversation_allow_enabled)
 
 
 @dataclass
@@ -342,10 +393,9 @@ class MacGeminiApprover:
         if truncated:
             skipped_reasons.append("tree_truncated")
             return None
-        if target_chat_id is not None:
-            title = extract_window_conversation_title(tree)
-            matches = [lbl for _, cid, lbl in parse_sidebar_conversations(tree) if cid == target_chat_id]
-            if not title or len(matches) != 1 or not sidebar_title_matches(matches[0], title):
+        prefer = self.config.prefer_conversation_allow
+        if target_chat_id is not None or self.config.require_local_context or prefer:
+            if target_chat_id is not None and current_conversation_id(tree) != target_chat_id:
                 return None
             if not LOCAL_MACHINE_CARD_RE.search(tree):
                 skipped_reasons.append("missing_local_machine_context")
@@ -354,22 +404,16 @@ class MacGeminiApprover:
                 tree,
                 snap,
                 allow_delete_group=self.config.allow_delete_group,
+                prefer_conversation_allow=prefer,
+                target_chat_id=target_chat_id,
             )
             if found is None and find_approval_button(tree, snap, allow_delete_group=True) is not None:
                 skipped_reasons.append("local_group_or_safety_rejected")
             return found
 
-        if self.config.require_local_context:
-            found = find_local_approval_button(
-                tree,
-                snap,
-                allow_delete_group=self.config.allow_delete_group,
-            )
-            if found is None and find_approval_button(tree, snap, allow_delete_group=True) is not None:
-                skipped_reasons.append("local_group_or_safety_rejected")
-            return found
-
-        found = find_approval_button(tree, snap, allow_delete_group=self.config.allow_delete_group)
+        found = find_approval_button(
+            tree, snap, allow_delete_group=self.config.allow_delete_group, prefer_conversation_allow=prefer
+        )
         if found is None and not self.config.allow_delete_group and AX_DELETE_GROUP_RE.search(tree):
             skipped_reasons.append("delete_group_rejected")
         return found
@@ -415,52 +459,31 @@ class MacGeminiApprover:
             v_snap, v_tree, v_truncated = self._query_window(pid, wid, verify_query)
             if v_snap is None or v_tree is None or v_truncated:
                 action.verified_dismissed = False
-            elif chat_id is not None:
-                v_title = extract_window_conversation_title(v_tree)
-                v_matches = [lbl for _, cid, lbl in parse_sidebar_conversations(v_tree) if cid == chat_id]
-                still_present = find_local_approval_button(
+            elif chat_id is not None and current_conversation_id(v_tree) != chat_id:
+                action.verified_dismissed = False
+            else:
+                check = find_local_approval_button if require_local else find_approval_button
+                still_present = check(
                     v_tree,
                     v_snap,
                     allow_delete_group=self.config.allow_delete_group,
+                    prefer_conversation_allow=self.config.prefer_conversation_allow,
                 )
-                action.verified_dismissed = (
-                    v_title is not None
-                    and len(v_matches) == 1
-                    and sidebar_title_matches(v_matches[0], v_title)
-                    and still_present is None
-                )
-            elif require_local:
-                action.verified_dismissed = (
-                    find_local_approval_button(
-                        v_tree,
-                        v_snap,
-                        allow_delete_group=self.config.allow_delete_group,
-                    )
-                    is None
-                )
-            else:
-                action.verified_dismissed = (
-                    find_approval_button(
-                        v_tree,
-                        v_snap,
-                        allow_delete_group=self.config.allow_delete_group,
-                    )
-                    is None
+                action.verified_dismissed = still_present is None and not any(
+                    current_label == label for _, current_label in parse_ax_buttons(v_tree)
                 )
         return action
 
     def _restore_sidebar_tab(self, pid: int, wid: int, orig_title: str) -> None:
         if not self.config.restore_tab or self._is_frontmost(pid):
             return
-        res_snap, res_tree, _ = self._query_window(pid, wid, orig_title)
-        if not res_snap or not res_tree:
+        res_snap, res_tree, truncated = self._query_window(pid, wid, orig_title)
+        if not res_snap or not res_tree or truncated:
             return
         orig_rows = [
-            row
-            for row, _cid, lbl in parse_sidebar_conversations(res_tree)
-            if sidebar_title_matches(lbl, orig_title)
+            row for row, _cid, lbl in parse_sidebar_conversations(res_tree) if sidebar_title_matches(lbl, orig_title)
         ]
-        if orig_rows:
+        if len(orig_rows) == 1:
             self.backend.click(f"{res_snap}:{orig_rows[0]}")
 
     def scan_and_approve_once(
@@ -480,7 +503,9 @@ class MacGeminiApprover:
                 result.skipped_reasons.append("ax_unavailable_or_no_windows")
                 return result
 
-            use_local = target_chat_id is not None or self.config.require_local_context
+            use_local = (
+                target_chat_id is not None or self.config.require_local_context or self.config.prefer_conversation_allow
+            )
             query = LOCAL_CARD_QUERY if use_local else COMBINED_QUERY
 
             for win in windows:
@@ -500,6 +525,9 @@ class MacGeminiApprover:
                     if snap is None or tree is None:
                         result.skipped_reasons.append("window_state_unavailable")
                         continue
+                    if truncated:
+                        result.skipped_reasons.append("tree_truncated")
+                        continue
                     orig_title = extract_window_conversation_title(tree)
                     sidebar_rows = parse_sidebar_conversations(tree)
 
@@ -516,7 +544,7 @@ class MacGeminiApprover:
                             wid=wid,
                             token=found[0],
                             label=found[1],
-                            chat_id=target_chat_id,
+                            chat_id=target_chat_id or (current_conversation_id(tree) if use_local else None),
                             window_title=orig_title,
                             via_sidebar=False,
                             dry_run=effective_dry_run,
@@ -526,6 +554,8 @@ class MacGeminiApprover:
                         result.actions.append(action)
                         if target_chat_id is not None:
                             return result
+                        # Clicking invalidates the snapshot, including any sidebar tokens.
+                        continue
 
                     if effective_dry_run:
                         if found is None:
@@ -551,11 +581,11 @@ class MacGeminiApprover:
                     for idx, (row, cid) in enumerate(candidates):
                         token = f"{snap}:{row}"
                         if idx > 0:
-                            ref_snap, ref_tree, _ = self._query_window(pid, wid, cid)
-                            if not ref_snap or not ref_tree:
+                            ref_snap, ref_tree, partial = self._query_window(pid, wid, cid)
+                            if not ref_snap or not ref_tree or partial:
                                 continue
                             ref_rows = [r for r, c, _ in parse_sidebar_conversations(ref_tree) if c == cid]
-                            if not ref_rows:
+                            if len(ref_rows) != 1:
                                 continue
                             token = f"{ref_snap}:{ref_rows[0]}"
 
@@ -574,7 +604,7 @@ class MacGeminiApprover:
                         found_sub = self._match_button(
                             sub_tree,
                             sub_snap,
-                            target_chat_id=target_chat_id,
+                            target_chat_id=cid if use_local else target_chat_id,
                             truncated=sub_truncated,
                             skipped_reasons=result.skipped_reasons,
                         )

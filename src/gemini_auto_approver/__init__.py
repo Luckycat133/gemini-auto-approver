@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .approver import (
     ApprovalAction,
@@ -11,11 +11,13 @@ from .approver import (
     MacGeminiApprover,
     NativeAXBackend,
     ScanResult,
+    current_conversation_id,
     extract_window_conversation_title,
     find_approval_button,
     find_local_approval_button,
     parse_ax_buttons,
     parse_sidebar_conversations,
+    prefer_conversation_allow_enabled,
     sidebar_title_matches,
 )
 from .macos_ax import (
@@ -35,6 +37,7 @@ __all__ = [
     "NativeAXRuntime",
     "ScanResult",
     "check_accessibility_status",
+    "current_conversation_id",
     "extract_window_conversation_title",
     "find_approval_button",
     "find_local_approval_button",
@@ -42,5 +45,6 @@ __all__ = [
     "parse_ax_buttons",
     "parse_sidebar_conversations",
     "run_native_ax_tool",
+    "prefer_conversation_allow_enabled",
     "sidebar_title_matches",
 ]

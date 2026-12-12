@@ -1,0 +1,191 @@
+"""Offline transport and command-line checks. No cua-driver process is launched."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from unittest.mock import Mock
+
+import pytest
+
+from gemini_auto_approver import cli, cua_driver
+from gemini_auto_approver.cua_driver import BUNDLE_ID, CuaDriverBackend
+
+WINDOW = {"pid": 12, "window_id": 34, "app_name": "Gemini", "layer": 0, "bounds": {"width": 800}}
+TREE = """- [0] AXWindow "Gemini - Scheduled"
+  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]
+  - [12] AXButton (Settings) [actions=[press]]
+  - [13] AXButton (允许) [actions=[press] disabled=true]
+  - [14] AXButton (允许) [actions=[show_menu]]
+  - [15] AXGroup (要运行命令吗？)
+    - [16] AXStaticText = "在您的电脑上运行"
+    - [21] AXButton (在此对话中允许) [actions=[press]]
+    - [22] AXButton (允许一次) [actions=[press]]
+    - [23] AXButton (不允许) [actions=[press]]"""
+QUERY = {"pid": 12, "window_id": 34, "query": "允许", "max_elements": 100, "timeout_ms": 2000}
+
+
+@pytest.fixture
+def driver(monkeypatch):
+    calls = []
+    responses = {
+        "list_windows": {"windows": [WINDOW]},
+        "list_apps": {"apps": [{"pid": 12, "bundle_id": BUNDLE_ID, "active": False}]},
+        "get_window_state": {**WINDOW, "snapshot_id": "snap", "tree_markdown": TREE, "truncated": False},
+        "click": {"ok": True},
+    }
+
+    def run(command, *, timeout, check, stdout, stderr):
+        assert command[:2] == ["/mock/cua-driver", "call"]
+        assert timeout > 0 and check and stdout == subprocess.PIPE and stderr == subprocess.DEVNULL
+        tool = command[2]
+        calls.append((tool, json.loads(command[3])))
+        payload = responses[tool]
+        if isinstance(payload, Exception):
+            raise payload
+        output = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(cua_driver.shutil, "which", lambda _: "/mock/cua-driver")
+    monkeypatch.setattr(cua_driver.subprocess, "run", run)
+    return calls, responses
+
+
+def test_doctor_is_read_only_and_uses_separate_sessions(driver, capsys):
+    calls, _ = driver
+    assert cli.main(["doctor", "--backend", "cua-driver", "--json"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["ready"] and info["window_count"] == 1
+    assert info["app_pids"] == [12] and "Scheduled" not in str(info)
+    assert [tool for tool, _ in calls] == ["list_windows", "get_window_state"]
+    assert calls[0][1]["app"] == BUNDLE_ID
+    assert calls[1][1]["include_screenshot"] is False
+    assert calls[0][1]["session"] == calls[1][1]["session"]
+    assert cli.main(["once", "--backend", "cua-driver", "--prefer-conversation-allow", "--dry-run", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["approved_count"] == 0
+    assert result["actions"][0]["button_label"] == "在此对话中允许"
+    assert [tool for tool, _ in calls[2:]] == ["list_windows", "get_window_state"]
+    assert calls[2][1]["session"] != calls[0][1]["session"]
+
+
+def test_missing_driver_never_falls_back_to_native(driver, monkeypatch, capsys):
+    calls, _ = driver
+    monkeypatch.setattr(cua_driver.shutil, "which", lambda _: None)
+    monkeypatch.setattr(cli, "check_accessibility_status", Mock(side_effect=AssertionError))
+    assert cli.main(["doctor", "--backend", "cua-driver"]) == 1
+    assert "NOT READY" in capsys.readouterr().out
+    assert not calls
+
+
+def test_watch_native_default_and_preference_override(monkeypatch):
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    for flags, prefer in [([], True), (["--no-prefer-conversation-allow"], False)]:
+        args = cli.build_parser().parse_args(["watch", *flags])
+        assert args.backend == "native" and cli._config_from_args(args).prefer_conversation_allow is prefer
+
+
+@pytest.mark.parametrize("flags", [["--app", "Safari"], ["--bundle-id", "other.app"]])
+def test_cross_app_targets_rejected_before_call(driver, flags):
+    calls, _ = driver
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["once", "--backend", "cua-driver", *flags])
+    client = CuaDriverBackend()
+    assert client.list_windows("Other") is None
+    assert client.list_apps("Gemini", "other.app") is None
+    assert client.get_window_state(**QUERY) is None
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"pid": 99},
+        {"window_id": 99},
+        {"app_name": "Gemini Helper"},
+        {"bundle_id": "other.app"},
+        {"snapshot_id": ""},
+        {"invalidated_snapshot_ids": ["snap"]},
+        {"session": "another-session"},
+        {"truncated": True},
+        {"degraded_reason": "screen_locked"},
+        {"tree_markdown": None},
+    ],
+)
+def test_invalid_snapshot_clears_previously_valid_tokens(driver, bad):
+    calls, responses = driver
+    client = CuaDriverBackend()
+    client.list_windows("Gemini")
+    assert client.get_window_state(**QUERY)
+    responses["get_window_state"].update(bad)
+    state = client.get_window_state(**QUERY)
+    assert state is None or state["truncated"]
+    assert client.click("snap:21") is None
+    assert all(tool != "click" for tool, _ in calls)
+
+
+@pytest.mark.parametrize("row", [11, 21, 22])
+def test_background_press_requires_latest_token_and_consumes_snapshot(driver, row):
+    calls, responses = driver
+    client = CuaDriverBackend()
+    responses["list_windows"]["windows"].append({**WINDOW, "app_name": "Other", "window_id": 45})
+    assert client.list_windows("Gemini") == {"windows": [WINDOW]}
+    assert client.get_window_state(**{**QUERY, "window_id": 45}) is None
+    assert client.get_window_state(**QUERY)
+    token = f"snap:{row}"
+    assert client.click(token) == {"ok": True}
+    assert calls[-1] == (
+        "click",
+        {
+            "pid": 12,
+            "window_id": 34,
+            "delivery_mode": "background",
+            "element_token": token,
+            "session": calls[0][1]["session"],
+        },
+    )
+    assert client.click("snap:22") is None
+    assert sum(tool == "click" for tool, _ in calls) == 1
+
+
+@pytest.mark.parametrize("token", ["other:21", "snap:12", "snap:13", "snap:14", "snap:23", "snap:999"])
+def test_no_arbitrary_disabled_or_stale_click(driver, token):
+    calls, _ = driver
+    client = CuaDriverBackend()
+    client.list_windows("Gemini")
+    client.get_window_state(**QUERY)
+    assert client.click(token) is None
+    assert all(tool != "click" for tool, _ in calls)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.TimeoutExpired("driver", 5),
+        subprocess.CalledProcessError(1, "driver"),
+        OSError(),
+        b"invalid",
+        [],
+        {"error": "bad"},
+        {"refused": True},
+        {"ok": False},
+        {"clicked": False},
+    ],
+)
+def test_driver_failures_do_not_report_a_success_or_retry_click(driver, failure):
+    calls, responses = driver
+    responses["click"] = failure
+    client = CuaDriverBackend()
+    client.list_windows("Gemini")
+    client.get_window_state(**QUERY)
+    assert client.click("snap:22") is None
+    assert client.click("snap:22") is None
+    assert sum(tool == "click" for tool, _ in calls) == 1
+
+
+def test_unknown_foreground_status_is_not_background(driver):
+    _, responses = driver
+    client = CuaDriverBackend()
+    assert client.list_apps("Gemini") == responses["list_apps"]
+    del responses["list_apps"]["apps"][0]["active"]
+    assert client.list_apps("Gemini") is None

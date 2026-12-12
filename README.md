@@ -2,16 +2,18 @@
 
 Zero-runtime-dependency macOS Accessibility (`AXUIElement`) auto-approver for `Gemini.app` local confirmation cards.
 
-Uses only Python stdlib `ctypes` against macOS `CoreFoundation` and `ApplicationServices` frameworks—no external binaries, no PyObjC, and no third-party runtime dependencies.
+Uses only Python stdlib `ctypes` against macOS `CoreFoundation` and `ApplicationServices` frameworks by default—no external binaries, no PyObjC, and no third-party runtime dependencies.
 
 ## Features
 
-- **Native macOS AXUIElement backend**: Walks `[invalid URL]` windows and sends background `AXPress` actions without stealing focus.
+- **Native macOS AXUIElement backend (default)**: Walks `Gemini.app` windows and sends background `AXPress` actions without stealing focus.
+- **Optional `cua-driver` backend**: Pass `--backend cua-driver` to delegate Accessibility queries and clicks to an installed `cua-driver` CLI (supports `Gemini.app` / `com.google.GeminiMacOS` only).
 - **Safety-first matching**:
-  - Requires a paired Deny/Cancel button alongside Allow (`Allow once` > `Allow` > `Always allow`).
+  - Requires a paired Deny/Cancel button alongside Allow (`Allow once` > `Allow` > `Always allow` by default).
+  - Supports opt-in conversation-scoped approval via `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` or `--prefer-conversation-allow` on `once`/`watch` (`--no-prefer-conversation-allow` overrides the env var). On a verified local Mac card in a uniquely matched conversation, selects `Allow in this conversation` when available, then falls back to `Allow once`, and never selects `Always allow` in opt-in mode.
   - Rejects destructive delete groups (`删除` / `delete`) by default.
   - Enforces same-`AXGroup` local-machine phrasing when targeting scheduled/unparsed Mac task cards (`--chat-id` or `--require-local-context`).
-  - Refuses truncated AX snapshots and skips sidebar switching while `[invalid URL]` is frontmost.
+  - Refuses truncated AX snapshots and skips sidebar switching while `Gemini.app` is frontmost.
   - Verifies post-click card dismissal by re-reading the AX tree.
 - **Flexible CLI & Python API**: Supports single-shot scans (`once`), continuous polling (`watch`), dry-run previews (`--dry-run`), JSON output (`--json`), and environment diagnostics (`doctor`).
 
@@ -19,7 +21,7 @@ Uses only Python stdlib `ctypes` against macOS `CoreFoundation` and `Application
 
 - macOS (`darwin`) for live Accessibility operations (offline unit tests run on any OS)
 - Python 3.11+
-- Accessibility permission granted to your terminal or Python interpreter in **System Settings -> Privacy & Security -> Accessibility**
+- Accessibility permission granted to your chosen backend (the terminal or Python interpreter for native AX, or the installed driver for `cua-driver`) in **System Settings -> Privacy & Security -> Accessibility**
 
 ## Installation
 
@@ -42,22 +44,31 @@ Run a single scan (preview without clicking):
 gemini-auto-approve once --dry-run --json
 ```
 
+Prefer conversation-scoped approval on verified local cards in a uniquely matched conversation:
+
+```bash
+GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true gemini-auto-approve once --dry-run
+# or via CLI flag (use --no-prefer-conversation-allow to override the env var):
+gemini-auto-approve once --prefer-conversation-allow --dry-run
+```
+
 Approve a specific scheduled Mac task conversation and restore the original tab:
 
 ```bash
 gemini-auto-approve once --chat-id c_scheduled --restore-tab
 ```
 
-Continuously watch and auto-approve every 3 seconds:
+Continuously watch and auto-approve every 3 seconds (stop any gateway watcher first and avoid running parallel `watch` instances against the same `Gemini.app` session, as concurrent polling can race on sidebar state and clicks):
 
 ```bash
 gemini-auto-approve watch --interval 3.0 --restore-tab
 ```
 
-Target by custom app name or bundle identifier:
+Use the optional `cua-driver` backend (`Gemini.app` only):
 
 ```bash
-gemini-auto-approve once --app Gemini --bundle-id com.google.Gemini
+gemini-auto-approve doctor --backend cua-driver
+gemini-auto-approve once --backend cua-driver --dry-run
 ```
 
 ## Python API
@@ -67,7 +78,7 @@ from gemini_auto_approver import ApproverConfig, MacGeminiApprover
 
 approver = MacGeminiApprover(ApproverConfig(restore_tab=True, dry_run=False))
 result = approver.scan_and_approve_once()
-print([invalid URL]_dict())
+print(result.to_dict())
 ```
 
 ## Development
@@ -79,4 +90,4 @@ print([invalid URL]_dict())
 
 ## License
 
-AGPL-3.0-only. See [LICENSE](https://www.google.com/search?q=LICENSE).
+AGPL-3.0-only. See [LICENSE](LICENSE).
