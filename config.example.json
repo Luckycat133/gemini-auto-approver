@@ -1,0 +1,16 @@
+{
+  "backend": "cua-driver",
+  "interval": 3.0,
+  "prefer_persistent_allow": true,
+  "approve_all_buttons": true,
+  "allow_delete_group": true,
+  "require_local_context": false,
+  "restore_tab": true,
+  "skip_questions": true,
+  "extra_always_allow": [],
+  "extra_conversation_allow": [],
+  "extra_allow": [],
+  "extra_allow_once": [],
+  "extra_deny": [],
+  "ignore_labels": []
+}

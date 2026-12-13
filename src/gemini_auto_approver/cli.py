@@ -4,14 +4,46 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .approver import ApproverConfig, AXBackend, MacGeminiApprover, ScanResult
+from .approver import ApproverConfig, AXBackend, MacGeminiApprover, ScanResult, _normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status
+
+DEFAULT_CONFIG_PATH = Path.home() / ".config/gemini-auto-approver/config.json"
+
+
+def _str_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def load_config_file(path: Path | None) -> dict[str, Any]:
+    """Load optional JSON configuration file."""
+    if path is None:
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in config file: {path}")
+    return data
+
+
+def _resolve_config_path(args: argparse.Namespace) -> Path | None:
+    if getattr(args, "no_config", False):
+        return None
+    explicit = getattr(args, "config", None)
+    if explicit:
+        return Path(explicit).expanduser()
+    env_path = os.getenv("GEMINI_AUTO_APPROVER_CONFIG", "").strip()
+    if env_path:
+        return Path(env_path).expanduser()
+    return None
 
 
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
@@ -23,6 +55,8 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--app", default=APP_NAME, help="Target macOS application name (default: Gemini).")
     parser.add_argument("--bundle-id", default=None, help="Optional macOS bundle identifier for process targeting.")
+    parser.add_argument("--config", default=None, help=f"Optional JSON config file (e.g. {DEFAULT_CONFIG_PATH}).")
+    parser.add_argument("--no-config", action="store_true", help="Ignore GEMINI_AUTO_APPROVER_CONFIG.")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON output.")
 
 
@@ -33,6 +67,30 @@ def _add_common_scan_args(parser: argparse.ArgumentParser) -> None:
         "--prefer-conversation-allow",
         action=argparse.BooleanOptionalAction,
         help="Prefer conversation approval on verified local cards (default: GEMINI_TASK_PREFER_CONVERSATION_ALLOW).",
+    )
+    parser.add_argument(
+        "--prefer-persistent-allow",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Prefer persistent options (Always allow / Allow in this conversation) on all 3-button cards.",
+    )
+    parser.add_argument(
+        "--approve-all-buttons",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Approve all confirmation card buttons across UI languages (still skips questions).",
+    )
+    parser.add_argument(
+        "--allow-delete-group",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow approving cards inside delete-labeled AXGroups.",
+    )
+    parser.add_argument(
+        "--skip-questions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Skip clarification / multiple-choice question cards (default: true).",
     )
     parser.add_argument(
         "--chat-id",
@@ -46,7 +104,8 @@ def _add_common_scan_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--restore-tab",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Restore the original sidebar conversation after background sidebar switching.",
     )
     parser.add_argument(
@@ -73,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument(
         "--interval",
         type=float,
-        default=3.0,
+        default=None,
         help="Polling interval in seconds (default: 3.0, minimum: 0.2).",
     )
     _add_common_scan_args(watch_parser)
@@ -131,29 +190,76 @@ def _format_doctor_text(status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _config_from_args(args: argparse.Namespace) -> ApproverConfig:
+def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> ApproverConfig:
+    cfg = file_cfg or {}
+
+    def _bool(cli_val: bool | None, key: str, default: bool) -> bool:
+        if cli_val is not None:
+            return bool(cli_val)
+        if key in cfg:
+            return bool(cfg[key])
+        return default
+
     config = ApproverConfig(
-        app_name=args.app,
-        bundle_id=args.bundle_id,
-        dry_run=bool(args.dry_run),
-        restore_tab=bool(args.restore_tab),
-        require_local_context=bool(args.require_local_context),
-        verify_dismissal=not bool(args.no_verify),
+        app_name=args.app if args.app != APP_NAME else str(cfg.get("app_name") or args.app),
+        bundle_id=args.bundle_id if args.bundle_id is not None else cfg.get("bundle_id"),
+        dry_run=bool(args.dry_run or cfg.get("dry_run", False)),
+        restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
+        allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
+        require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
+        verify_dismissal=not bool(args.no_verify) and bool(cfg.get("verify_dismissal", True)),
+        prefer_persistent_allow=_bool(getattr(args, "prefer_persistent_allow", None), "prefer_persistent_allow", False),
+        approve_all_buttons=_bool(getattr(args, "approve_all_buttons", None), "approve_all_buttons", False),
+        skip_questions=_bool(getattr(args, "skip_questions", None), "skip_questions", True),
+        extra_always_allow=_str_tuple(cfg.get("extra_always_allow")),
+        extra_conversation_allow=_str_tuple(cfg.get("extra_conversation_allow")),
+        extra_allow=_str_tuple(cfg.get("extra_allow")),
+        extra_allow_once=_str_tuple(cfg.get("extra_allow_once")),
+        extra_deny=_str_tuple(cfg.get("extra_deny")),
+        ignore_labels=_str_tuple(cfg.get("ignore_labels")),
     )
     if args.prefer_conversation_allow is not None:
         config = replace(config, prefer_conversation_allow=args.prefer_conversation_allow)
+    elif "prefer_conversation_allow" in cfg:
+        config = replace(config, prefer_conversation_allow=bool(cfg["prefer_conversation_allow"]))
     return config
 
 
 def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    config_path = _resolve_config_path(args)
+    file_cfg = load_config_file(config_path) if config_path is not None else {}
+
+    selected_backend = args.backend
+    if selected_backend == "native" and file_cfg.get("backend") in {"native", "cua-driver"}:
+        # Only override default when user didn't pass --backend explicitly.
+        if argv is None or "--backend" not in argv:
+            selected_backend = str(file_cfg["backend"])
+
+    app_config = _config_from_args(args, file_cfg) if args.command in {"once", "watch"} else None
 
     driver = None
-    if args.backend == "cua-driver":
-        if args.app != APP_NAME or args.bundle_id not in (None, BUNDLE_ID):
+    if selected_backend == "cua-driver":
+        app_name = app_config.app_name if app_config else args.app
+        bundle_id = app_config.bundle_id if app_config else args.bundle_id
+        if app_name != APP_NAME or bundle_id not in (None, BUNDLE_ID):
             parser.error(f"cua-driver only supports {APP_NAME}.app ({BUNDLE_ID})")
-        driver = CuaDriverBackend()
+        if app_config is not None:
+            extra_allowed = _normalize_label_set(
+                app_config.extra_always_allow
+                + app_config.extra_conversation_allow
+                + app_config.extra_allow
+                + app_config.extra_allow_once
+            )
+            extra_deny = _normalize_label_set(app_config.extra_deny + app_config.ignore_labels)
+            driver = CuaDriverBackend(
+                allow_all_buttons=app_config.approve_all_buttons,
+                extra_allowed_labels=extra_allowed,
+                extra_deny_labels=extra_deny,
+            )
+        else:
+            driver = CuaDriverBackend()
 
     if args.command == "doctor":
         status = driver.status() if driver else check_accessibility_status(app_name=args.app, bundle_id=args.bundle_id)
@@ -163,27 +269,29 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
             print(_format_doctor_text(status))
         return 0 if status["ready"] else 1
 
-    approver = MacGeminiApprover(_config_from_args(args), backend=driver or backend)
+    assert app_config is not None
+    approver = MacGeminiApprover(app_config, backend=driver or backend)
 
     if args.command == "once":
-        result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=args.dry_run)
+        result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=app_config.dry_run)
         if args.as_json:
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
         else:
-            print(_format_scan_text(result, dry_run=args.dry_run))
+            print(_format_scan_text(result, dry_run=app_config.dry_run))
         return 0
 
     if args.command == "watch":
+        interval = args.interval if args.interval is not None else float(file_cfg.get("interval", 3.0))
 
         def _emit(res: ScanResult) -> None:
             if args.as_json:
                 print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
             elif res.actions:
-                print(_format_scan_text(res, dry_run=args.dry_run), flush=True)
+                print(_format_scan_text(res, dry_run=app_config.dry_run), flush=True)
 
         approver.watch(
-            interval=args.interval,
-            dry_run=args.dry_run,
+            interval=interval,
+            dry_run=app_config.dry_run,
             target_chat_id=args.chat_id,
             on_scan=_emit,
         )

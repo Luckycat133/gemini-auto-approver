@@ -9,7 +9,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .approver import AFFIRM_PRIORITY, CONVERSATION_ALLOW, parse_ax_buttons, parse_sidebar_conversations
+from .approver import (
+    AFFIRM_PRIORITY,
+    CONVERSATION_ALLOW,
+    DENY_LABELS,
+    SKIP_LABELS,
+    parse_ax_buttons,
+    parse_sidebar_conversations,
+)
 
 APP_NAME = "Gemini"
 BUNDLE_ID = "com.google.GeminiMacOS"
@@ -30,11 +37,20 @@ def _gemini_window(record: Any) -> tuple[int, int] | None:
 class CuaDriverBackend:
     """Keep snapshots separate from the gateway and consume each click token once."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        allow_all_buttons: bool = False,
+        extra_allowed_labels: frozenset[str] = frozenset(),
+        extra_deny_labels: frozenset[str] = frozenset(),
+    ) -> None:
         self._binary = shutil.which("cua-driver") or shutil.which(str(Path.home() / ".local/bin/cua-driver"))
         self._session = f"gemini-auto-approve-{uuid.uuid4().hex}"
         self._windows: set[tuple[int, int]] = set()
         self._tokens: dict[str, tuple[int, int]] = {}
+        self._allow_all_buttons = allow_all_buttons
+        self._allowed_labels = _APPROVAL_LABELS | extra_allowed_labels
+        self._deny_labels = DENY_LABELS | SKIP_LABELS | extra_deny_labels
 
     def _call(self, tool: str, *, timeout: float = 10, **args: Any) -> dict[str, Any] | None:
         if not self._binary:
@@ -128,7 +144,10 @@ class CuaDriverBackend:
 
         # The approver decides which card and scope are appropriate. The transport
         # only accepts pressable rows in the latest validated Gemini snapshot.
-        rows = {row for row, label in parse_ax_buttons(tree) if label in _APPROVAL_LABELS}
+        if self._allow_all_buttons:
+            rows = {row for row, label in parse_ax_buttons(tree) if label not in self._deny_labels}
+        else:
+            rows = {row for row, label in parse_ax_buttons(tree) if label in self._allowed_labels}
         rows.update(row for row, _, _ in parse_sidebar_conversations(tree))
         self._tokens = {f"{snap}:{row}": (pid, window_id) for row in rows}
         return state

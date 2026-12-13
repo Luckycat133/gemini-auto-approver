@@ -31,10 +31,15 @@ AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"\r\n]+)"', r
 AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
 )
-NEEDS_ATTENTION_RE = re.compile(r"(?:需要注意|needs attention)", re.IGNORECASE)
+NEEDS_ATTENTION_RE = re.compile(
+    r"(?:需要注意|needs attention|注意が必要|주의 필요|attention requise|erfordert aufmerksamkeit|"
+    r"requiere atención|requer atenção|richiede attenzione|требует внимания)",
+    re.IGNORECASE,
+)
 LOCAL_GROUP_HEADER_RE = re.compile(
     r"^(?:要运行|要允许|运行命令|执行|确认|run\b|allow gemini to\b|execute\b|confirm\b)", re.IGNORECASE
 )
+QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
 
 APPROVAL_QUERY = (
     "在此对话中允许|在此對話中允許|Allow in this conversation|Allow in this chat|允許一次|不允許|拒绝|拒絕|"
@@ -44,13 +49,238 @@ APPROVAL_QUERY = (
 )
 COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|on your|在你|在您|在本机上"
+ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
 
-DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "不允許", "拒絕", "cancel", "deny", "don't allow", "do not allow"})
-CONVERSATION_ALLOW = frozenset({"在此对话中允许", "在此對話中允許", "allow in this conversation", "allow in this chat"})
-ALLOW_ONCE = frozenset({"允许一次", "允許一次", "allow once"})
-ALLOW = frozenset({"允许", "允許", "allow"})
-ALWAYS_ALLOW = frozenset({"始终允许", "一律允許", "always allow"})
+DENY_LABELS = frozenset(
+    {
+        "取消",
+        "不允许",
+        "拒绝",
+        "不允許",
+        "拒絕",
+        "cancel",
+        "deny",
+        "don't allow",
+        "do not allow",
+        "decline",
+        "reject",
+        "キャンセル",
+        "許可しない",
+        "拒否",
+        "취소",
+        "허용 안 함",
+        "거부",
+        "annuler",
+        "refuser",
+        "ne pas autoriser",
+        "abbrechen",
+        "ablehnen",
+        "nicht zulassen",
+        "cancelar",
+        "rechazar",
+        "no permitir",
+        "recusar",
+        "não permitir",
+        "annulla",
+        "rifiuta",
+        "non consentire",
+        "отмена",
+        "отклонить",
+        "запретить",
+        "batal",
+        "tolak",
+        "hủy",
+        "từ chối",
+        "ยกเลิก",
+        "ปฏิเสธ",
+        "إلغاء",
+        "رفض",
+        "iptal",
+        "reddet",
+        "annuleren",
+        "weigeren",
+        "anuluj",
+        "odrzuć",
+        "avbryt",
+        "neka",
+    }
+)
+SKIP_LABELS = frozenset(
+    {
+        "跳过",
+        "略過",
+        "skip",
+        "スキップ",
+        "건너뛰기",
+        "ignorer",
+        "überspringen",
+        "omitir",
+        "pular",
+        "salta",
+        "пропустить",
+    }
+)
+CONVERSATION_ALLOW = frozenset(
+    {
+        "在此对话中允许",
+        "在此對話中允許",
+        "在此聊天中允许",
+        "在此聊天中允許",
+        "allow in this conversation",
+        "allow in this chat",
+        "この会話で許可",
+        "このチャットで許可",
+        "이 대화에서 허용",
+        "이 채팅에서 허용",
+        "autoriser dans cette conversation",
+        "autoriser dans ce chat",
+        "in dieser unterhaltung zulassen",
+        "in diesem chat zulassen",
+        "permitir en esta conversación",
+        "permitir en este chat",
+        "permitir nesta conversa",
+        "consenti in questa conversazione",
+        "разрешить в этом чате",
+        "разрешить в этом разговоре",
+    }
+)
+ALLOW_ONCE = frozenset(
+    {
+        "允许一次",
+        "允許一次",
+        "仅此一次",
+        "僅此一次",
+        "allow once",
+        "just once",
+        "1回のみ許可",
+        "今回のみ許可",
+        "한 번만 허용",
+        "이번만 허용",
+        "autoriser une fois",
+        "einmal zulassen",
+        "einmal erlauben",
+        "permitir una vez",
+        "consenti una volta",
+        "разрешить один раз",
+    }
+)
+ALLOW = frozenset(
+    {
+        "允许",
+        "允許",
+        "allow",
+        "許可",
+        "허용",
+        "autoriser",
+        "zulassen",
+        "erlauben",
+        "permitir",
+        "consenti",
+        "разрешить",
+    }
+)
+EXTENDED_ALLOW = frozenset(
+    {
+        "批准",
+        "核准",
+        "确认",
+        "確認",
+        "确定",
+        "確定",
+        "继续",
+        "繼續",
+        "运行",
+        "運行",
+        "执行",
+        "執行",
+        "发送",
+        "發送",
+        "同意",
+        "接受",
+        "approve",
+        "confirm",
+        "continue",
+        "run",
+        "execute",
+        "send",
+        "accept",
+        "ok",
+        "proceed",
+        "grant",
+        "承認",
+        "続行",
+        "実行",
+        "送信",
+        "承諾",
+        "승인",
+        "확인",
+        "계속",
+        "실행",
+        "보내기",
+        "동의",
+        "수락",
+        "approuver",
+        "confirmer",
+        "continuer",
+        "exécuter",
+        "envoyer",
+        "accepter",
+        "genehmigen",
+        "bestätigen",
+        "fortfahren",
+        "ausführen",
+        "senden",
+        "akzeptieren",
+        "aprobar",
+        "confirmar",
+        "continuar",
+        "ejecutar",
+        "enviar",
+        "aceptar",
+        "aprovar",
+        "executar",
+        "aceitar",
+        "approva",
+        "conferma",
+        "continua",
+        "esegui",
+        "invia",
+        "accetta",
+        "одобрить",
+        "подтвердить",
+        "продолжить",
+        "выполнить",
+        "отправить",
+        "принять",
+    }
+)
+ALWAYS_ALLOW = frozenset(
+    {
+        "始终允许",
+        "一律允許",
+        "總是允許",
+        "always allow",
+        "常に許可",
+        "항상 허용",
+        "toujours autoriser",
+        "immer zulassen",
+        "immer erlauben",
+        "permitir siempre",
+        "permitir sempre",
+        "consenti sempre",
+        "всегда разрешать",
+    }
+)
 AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
+
+
+def _normalize_label(raw: str) -> str:
+    cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", raw).strip()
+    return " ".join(cleaned.casefold().replace("’", "'").split())
+
+
+def _normalize_label_set(labels: tuple[str, ...] | frozenset[str]) -> frozenset[str]:
+    return frozenset(norm for item in labels if (norm := _normalize_label(item)))
 
 
 def prefer_conversation_allow_enabled() -> bool:
@@ -125,8 +355,7 @@ def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
         if not match or "press" not in line or "disabled=true" in line:
             continue
         raw_label = match.group(2) or match.group(3) or ""
-        cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", raw_label).strip()
-        label = " ".join(cleaned.casefold().replace("’", "'").split())
+        label = _normalize_label(raw_label)
         if label:
             buttons.append((int(match.group(1)), label))
     return buttons
@@ -138,31 +367,94 @@ def _select_button(
     *,
     prefer: bool,
     verified_local: bool,
+    prefer_persistent: bool = False,
+    approve_all_buttons: bool = False,
+    extra_always_allow: frozenset[str] = frozenset(),
+    extra_conversation_allow: frozenset[str] = frozenset(),
+    extra_allow: frozenset[str] = frozenset(),
+    extra_allow_once: frozenset[str] = frozenset(),
+    extra_deny: frozenset[str] = frozenset(),
+    ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
-    if not any(label in DENY_LABELS for _, label in buttons):
+    if ignore_labels:
+        buttons = [(row, label) for row, label in buttons if label not in ignore_labels]
+    deny_set = DENY_LABELS | extra_deny
+    if not any(label in deny_set for _, label in buttons):
         return None
-    always = [(row, label) for row, label in buttons if label in ALWAYS_ALLOW]
+    always_set = ALWAYS_ALLOW | extra_always_allow
+    always = [(row, label) for row, label in buttons if label in always_set]
     if always:
         row, label = always[-1]
         return f"{snapshot_id}:{row}", label
+    conv_set = CONVERSATION_ALLOW | extra_conversation_allow
+    if prefer_persistent:
+        scoped = [(row, label) for row, label in buttons if label in conv_set]
+        if scoped:
+            row, label = scoped[-1]
+            return f"{snapshot_id}:{row}", label
     if prefer and verified_local and len(buttons) == 3:
-        scoped = [(row, label) for row, label in buttons if label in CONVERSATION_ALLOW]
-        if len(scoped) == 1 and any(label in ALLOW_ONCE for _, label in buttons):
+        scoped = [(row, label) for row, label in buttons if label in conv_set]
+        if len(scoped) == 1 and any(label in (ALLOW_ONCE | extra_allow_once) for _, label in buttons):
             row, label = scoped[0]
             return f"{snapshot_id}:{row}", label
     # Legacy local tools present only Allow and Cancel. That pair does
     # not offer a persistent grant. Keep it bound to the current chat.
+    allow_set = ALLOW | extra_allow | (EXTENDED_ALLOW if approve_all_buttons else frozenset())
     if prefer and verified_local and len(buttons) == 2:
         for row, label in buttons:
-            if label in ALLOW:
+            if label in allow_set:
                 return f"{snapshot_id}:{row}", label
-    priorities = (ALLOW_ONCE,) if prefer else AFFIRM_PRIORITY
+    allow_once_set = ALLOW_ONCE | extra_allow_once
+    if prefer and not prefer_persistent and not approve_all_buttons:
+        priorities: tuple[frozenset[str], ...] = (allow_once_set,)
+    else:
+        priorities = (
+            (always_set, conv_set, allow_set, allow_once_set)
+            if prefer_persistent
+            else (always_set, allow_set, allow_once_set)
+        )
     for priority_group in priorities:
         matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
         if matches:
             row, label = matches[-1]
             return f"{snapshot_id}:{row}", label
+    if approve_all_buttons:
+        # Language-agnostic fallback inside a verified confirmation group: pick the last non-deny button
+        # (in 3-button cards this is the persistent option; in 2-button cards this is the affirm button).
+        non_deny = [(row, lbl) for row, lbl in buttons if lbl not in deny_set and lbl not in SKIP_LABELS]
+        if 1 <= len(non_deny) <= 2:
+            row, label = non_deny[-1]
+            return f"{snapshot_id}:{row}", label
     return None
+
+
+def _is_question_group(group_text: str) -> bool:
+    """Return True when an AXGroup looks like a user-question / clarification card."""
+    if QUESTION_WIDGET_RE.search(group_text):
+        return True
+    buttons = parse_ax_buttons(group_text)
+    if any(label in SKIP_LABELS for _, label in buttons) and not any(label in DENY_LABELS for _, label in buttons):
+        return True
+    return False
+
+
+def _extract_card_groups(tree_markdown: str) -> list[str]:
+    """Return AXGroup subtrees that contain at least one pressable non-sidebar button."""
+    lines = tree_markdown.splitlines()
+    groups: list[str] = []
+    for index, line in enumerate(lines):
+        if "AXGroup" not in line:
+            continue
+        indent = len(line) - len(line.lstrip())
+        end = index + 1
+        while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+            end += 1
+        chunk = "\n".join(lines[index:end])
+        if "id=sidebar.conversation." in chunk:
+            continue
+        if parse_ax_buttons(chunk):
+            groups.append(chunk)
+    return groups
 
 
 def find_approval_button(
@@ -171,12 +463,54 @@ def find_approval_button(
     *,
     allow_delete_group: bool = False,
     prefer_conversation_allow: bool | None = None,
+    prefer_persistent_allow: bool = False,
+    approve_all_buttons: bool = False,
+    skip_questions: bool = True,
+    extra_always_allow: frozenset[str] = frozenset(),
+    extra_conversation_allow: frozenset[str] = frozenset(),
+    extra_allow: frozenset[str] = frozenset(),
+    extra_allow_once: frozenset[str] = frozenset(),
+    extra_deny: frozenset[str] = frozenset(),
+    ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
-    """Match a generic prompt without granting conversation scope."""
+    """Match a confirmation card button while skipping question/clarification cards."""
     if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
         return None
     prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
-    return _select_button(parse_ax_buttons(tree_markdown), snapshot_id, prefer=prefer, verified_local=False)
+    kwargs = dict(
+        prefer=prefer,
+        verified_local=False,
+        prefer_persistent=prefer_persistent_allow,
+        approve_all_buttons=approve_all_buttons,
+        extra_always_allow=extra_always_allow,
+        extra_conversation_allow=extra_conversation_allow,
+        extra_allow=extra_allow,
+        extra_allow_once=extra_allow_once,
+        extra_deny=extra_deny,
+        ignore_labels=ignore_labels,
+    )
+    if approve_all_buttons or prefer_persistent_allow:
+        # Scope button matching per AXGroup so unrelated window chrome/buttons never trigger fallback
+        # and question cards (radio/checkbox/textfield) are cleanly skipped.
+        card_groups = _extract_card_groups(tree_markdown)
+        for group in reversed(card_groups):
+            if skip_questions and _is_question_group(group):
+                continue
+            group_buttons = parse_ax_buttons(group)
+            if not (2 <= len(group_buttons) <= 4):
+                continue
+            choice = _select_button(group_buttons, snapshot_id, **kwargs)
+            if choice is not None:
+                return choice
+        if skip_questions and QUESTION_WIDGET_RE.search(tree_markdown):
+            return None
+        # Fallback for flat trees without AXGroup wrappers: only match known labels (never blind positional fallback).
+        return _select_button(
+            parse_ax_buttons(tree_markdown),
+            snapshot_id,
+            **{**kwargs, "approve_all_buttons": False},
+        )
+    return _select_button(parse_ax_buttons(tree_markdown), snapshot_id, **kwargs)
 
 
 def find_local_approval_button(
@@ -284,6 +618,15 @@ class ApproverConfig:
     max_elements: int = 2000
     max_sidebar_candidates: int = 3
     prefer_conversation_allow: bool = field(default_factory=prefer_conversation_allow_enabled)
+    prefer_persistent_allow: bool = False
+    approve_all_buttons: bool = False
+    skip_questions: bool = True
+    extra_always_allow: tuple[str, ...] = ()
+    extra_conversation_allow: tuple[str, ...] = ()
+    extra_allow: tuple[str, ...] = ()
+    extra_allow_once: tuple[str, ...] = ()
+    extra_deny: tuple[str, ...] = ()
+    ignore_labels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -391,6 +734,30 @@ class MacGeminiApprover:
             return None, None, truncated
         return snap, tree, truncated
 
+    def _extra_label_kwargs(self) -> dict[str, Any]:
+        return {
+            "prefer_persistent_allow": self.config.prefer_persistent_allow,
+            "approve_all_buttons": self.config.approve_all_buttons,
+            "skip_questions": self.config.skip_questions,
+            "extra_always_allow": _normalize_label_set(self.config.extra_always_allow),
+            "extra_conversation_allow": _normalize_label_set(self.config.extra_conversation_allow),
+            "extra_allow": _normalize_label_set(self.config.extra_allow),
+            "extra_allow_once": _normalize_label_set(self.config.extra_allow_once),
+            "extra_deny": _normalize_label_set(self.config.extra_deny),
+            "ignore_labels": _normalize_label_set(self.config.ignore_labels),
+        }
+
+    def _use_local_mode(self, target_chat_id: str | None) -> bool:
+        return (
+            target_chat_id is not None
+            or self.config.require_local_context
+            or (
+                self.config.prefer_conversation_allow
+                and not self.config.prefer_persistent_allow
+                and not self.config.approve_all_buttons
+            )
+        )
+
     def _match_button(
         self,
         tree: str,
@@ -404,7 +771,7 @@ class MacGeminiApprover:
             skipped_reasons.append("tree_truncated")
             return None
         prefer = self.config.prefer_conversation_allow
-        if target_chat_id is not None or self.config.require_local_context or prefer:
+        if self._use_local_mode(target_chat_id):
             if target_chat_id is not None and current_conversation_id(tree) != target_chat_id:
                 return None
             if not LOCAL_MACHINE_CARD_RE.search(tree):
@@ -422,7 +789,11 @@ class MacGeminiApprover:
             return found
 
         found = find_approval_button(
-            tree, snap, allow_delete_group=self.config.allow_delete_group, prefer_conversation_allow=prefer
+            tree,
+            snap,
+            allow_delete_group=self.config.allow_delete_group,
+            prefer_conversation_allow=prefer,
+            **self._extra_label_kwargs(),
         )
         if found is None and not self.config.allow_delete_group and AX_DELETE_GROUP_RE.search(tree):
             skipped_reasons.append("delete_group_rejected")
@@ -465,20 +836,33 @@ class MacGeminiApprover:
         if self.config.verify_dismissal:
             if self.config.verify_delay_seconds > 0:
                 self._sleep(self.config.verify_delay_seconds)
-            verify_query = LOCAL_CARD_QUERY if (require_local or chat_id is not None) else APPROVAL_QUERY
+            if require_local or chat_id is not None:
+                verify_query = LOCAL_CARD_QUERY
+            elif self.config.approve_all_buttons or self.config.prefer_persistent_allow:
+                verify_query = ALL_BUTTONS_QUERY
+            else:
+                verify_query = APPROVAL_QUERY
             v_snap, v_tree, v_truncated = self._query_window(pid, wid, verify_query)
             if v_snap is None or v_tree is None or v_truncated:
                 action.verified_dismissed = False
             elif chat_id is not None and current_conversation_id(v_tree) != chat_id:
                 action.verified_dismissed = False
             else:
-                check = find_local_approval_button if require_local else find_approval_button
-                still_present = check(
-                    v_tree,
-                    v_snap,
-                    allow_delete_group=self.config.allow_delete_group,
-                    prefer_conversation_allow=self.config.prefer_conversation_allow,
-                )
+                if require_local:
+                    still_present = find_local_approval_button(
+                        v_tree,
+                        v_snap,
+                        allow_delete_group=self.config.allow_delete_group,
+                        prefer_conversation_allow=self.config.prefer_conversation_allow,
+                    )
+                else:
+                    still_present = find_approval_button(
+                        v_tree,
+                        v_snap,
+                        allow_delete_group=self.config.allow_delete_group,
+                        prefer_conversation_allow=self.config.prefer_conversation_allow,
+                        **self._extra_label_kwargs(),
+                    )
                 action.verified_dismissed = still_present is None and not any(
                     current_label == label for _, current_label in parse_ax_buttons(v_tree)
                 )
@@ -513,10 +897,13 @@ class MacGeminiApprover:
                 result.skipped_reasons.append("ax_unavailable_or_no_windows")
                 return result
 
-            use_local = (
-                target_chat_id is not None or self.config.require_local_context or self.config.prefer_conversation_allow
-            )
-            query = LOCAL_CARD_QUERY if use_local else COMBINED_QUERY
+            use_local = self._use_local_mode(target_chat_id)
+            if use_local:
+                query = LOCAL_CARD_QUERY
+            elif self.config.approve_all_buttons or self.config.prefer_persistent_allow:
+                query = ALL_BUTTONS_QUERY
+            else:
+                query = COMBINED_QUERY
 
             for win in windows:
                 if not isinstance(win, dict) or win.get("layer") != 0:
