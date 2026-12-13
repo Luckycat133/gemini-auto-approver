@@ -35,8 +35,8 @@ def test_match_is_scoped_to_one_conversation(monkeypatch):
     assert _choose(target_chat_id="c_wrong") is None
     assert _choose(CARD.replace("在此对话中允许", "Allow in this chat")) == ("s:21", "allow in this chat")
     assert find_approval_button(CARD, "s", prefer_conversation_allow=True) == ("s:22", "允许一次")
-    assert _choose(CARD.replace("在此对话中允许", "始终允许")) == ("s:22", "允许一次")
-    assert _choose(CARD.replace("在此对话中允许", "始终允许").replace("允许一次", "other")) is None
+    assert _choose(CARD.replace("在此对话中允许", "始终允许")) == ("s:21", "始终允许")
+    assert _choose(CARD.replace("在此对话中允许", "始终允许").replace("允许一次", "other")) == ("s:21", "始终允许")
 
 
 @pytest.mark.parametrize(
@@ -121,5 +121,5 @@ def test_legacy_two_button_pair_stays_single_action(label):
     old = old.replace("允许一次", label).replace("不允许", "取消")
     assert _choose(old, target_chat_id="c_scheduled") == ("s:22", label.casefold())
     assert _choose(old.replace("Gemini - Scheduled", "Gemini - Other")) is None
-    assert _choose(old.replace(f"({label}，", "(始终允许，")) is None
+    assert _choose(old.replace(f"({label}，", "(始终允许，")) == ("s:22", "始终允许")
     assert _choose(old.replace("在您的电脑上运行", "Connect app")) is None

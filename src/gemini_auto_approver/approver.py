@@ -50,7 +50,7 @@ CONVERSATION_ALLOW = frozenset({"在此对话中允许", "在此對話中允許"
 ALLOW_ONCE = frozenset({"允许一次", "允許一次", "allow once"})
 ALLOW = frozenset({"允许", "允許", "allow"})
 ALWAYS_ALLOW = frozenset({"始终允许", "一律允許", "always allow"})
-AFFIRM_PRIORITY = (ALLOW_ONCE, ALLOW, ALWAYS_ALLOW)
+AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
 
 
 def prefer_conversation_allow_enabled() -> bool:
@@ -141,6 +141,10 @@ def _select_button(
 ) -> tuple[str, str] | None:
     if not any(label in DENY_LABELS for _, label in buttons):
         return None
+    always = [(row, label) for row, label in buttons if label in ALWAYS_ALLOW]
+    if always:
+        row, label = always[-1]
+        return f"{snapshot_id}:{row}", label
     if prefer and verified_local and len(buttons) == 3:
         scoped = [(row, label) for row, label in buttons if label in CONVERSATION_ALLOW]
         if len(scoped) == 1 and any(label in ALLOW_ONCE for _, label in buttons):

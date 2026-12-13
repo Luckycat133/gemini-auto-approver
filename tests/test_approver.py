@@ -126,7 +126,7 @@ def test_find_approval_button_priority_and_paired_deny_requirement():
         '  - [3] AXButton "Allow" [actions=press]\n'
         '  - [4] AXButton "Allow once" [actions=press]\n'
     )
-    assert find_approval_button(tree, "s1") == ("s1:4", "allow once")
+    assert find_approval_button(tree, "s1") == ("s1:2", "always allow")
 
     no_deny = '- [0] AXWindow "Gemini"\n  - [3] AXButton "Allow" [actions=press]\n'
     assert find_approval_button(no_deny, "s1") is None
