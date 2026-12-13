@@ -174,6 +174,31 @@ class NativeAXRuntime:
         finally:
             self._release(arr)
 
+    def _ax_child_static_text(self, elem: int) -> str:
+        children_ref = self._ax_attr(elem, "AXChildren")
+        if not children_ref:
+            return ""
+        parts: list[str] = []
+        try:
+            if int(self._cf.CFGetTypeID(c_void_p(children_ref))) != self._cf_arr_tid:
+                return ""
+            count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
+            for cidx in range(count):
+                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
+                if not child:
+                    continue
+                if self._ax_str(child, "AXRole") == "AXStaticText":
+                    text = (
+                        self._ax_str(child, "AXValue")
+                        or self._ax_str(child, "AXTitle")
+                        or self._ax_str(child, "AXDescription")
+                    ).strip()
+                    if text:
+                        parts.append(text)
+        finally:
+            self._release(children_ref)
+        return " ".join(parts)
+
     def _find_pids_by_bundle_id(self, bundle_id: str) -> list[int]:
         try:
             proc = subprocess.run(
@@ -339,6 +364,8 @@ class NativeAXRuntime:
                         title = self._ax_str(cur, "AXTitle").strip()
                         desc = self._ax_str(cur, "AXDescription").strip()
                         ident = self._ax_str(cur, "AXIdentifier").strip()
+                        if not title and not desc:
+                            desc = self._ax_child_static_text(cur)
                         label = title or desc
                         haystack = f"{label} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
