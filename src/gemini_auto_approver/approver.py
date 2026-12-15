@@ -40,6 +40,66 @@ LOCAL_GROUP_HEADER_RE = re.compile(
     r"^(?:要运行|要允许|运行命令|执行|确认|run\b|allow gemini to\b|execute\b|confirm\b)", re.IGNORECASE
 )
 QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
+EXCLUDED_BUTTON_ID_RE = re.compile(
+    r"\bid=(?:tab_stop_model_selector|model_selector|model_picker|mic_button|"
+    r"remote_browser_button|more_button|sidebar_header_search|sidebar_toggle|"
+    r"sidebar\.taskFilterMenu|sidebar\.conversation\.|chat\.scrollToBottomButton|"
+    r"chat\.turnNavigationScrubber|newNotebookRow|notebooks/|thumb-up|thumb-down|copy-button)",
+    re.IGNORECASE,
+)
+EXCLUDED_BUTTON_LABEL_RE = re.compile(
+    r"(?:选择模型|選擇模型|切换模型|切換模型|select model|choose model|model selector|switch model|change model)",
+    re.IGNORECASE,
+)
+CHROME_OR_MODEL_LABELS = frozenset(
+    {
+        "auto",
+        "自动",
+        "自動",
+        "hydrogen",
+        "neon",
+        "carbon",
+        "argon",
+        "flash",
+        "pro",
+        "fast",
+        "thinking",
+        "lite",
+        "flash-lite",
+        "flash lite",
+        "gemini",
+        "gemini 4",
+        "4 hydrogen",
+        "4 neon",
+        "4 carbon",
+        "4 argon",
+        "日常帮助",
+        "日常幫助",
+        "更深入的分析",
+        "代码和复杂工作",
+        "代碼和複雜工作",
+        "快速",
+        "思考",
+        "使用麦克风",
+        "共享屏幕",
+        "文件夹",
+        "附加",
+        "发起新对话",
+        "搜索",
+        "更多操作",
+        "远程浏览器",
+        "滚动至底部",
+        "已完成",
+        "good response",
+        "bad response",
+        "copy response",
+        "more actions",
+    }
+)
+NON_CARD_GROUP_RE = re.compile(
+    r"(?:id=sidebar\.conversation\.|id=tab_stop_model_selector\b|id=mic_button\b|\bAXTextArea\b|\bAXOutline\b)",
+    re.IGNORECASE,
+)
 
 APPROVAL_QUERY = (
     "在此对话中允许|在此對話中允許|Allow in this conversation|Allow in this chat|允許一次|不允許|拒绝|拒絕|"
@@ -347,6 +407,19 @@ class NativeAXBackend:
         return run_native_ax_tool("click", {"element_token": element_token})
 
 
+def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
+    """Return True for Gemini.app chrome or model-selector buttons that must never be clicked as approvals."""
+    if EXCLUDED_BUTTON_ID_RE.search(line):
+        return True
+    if not normalized_label:
+        return True
+    if normalized_label in CHROME_OR_MODEL_LABELS:
+        return True
+    if EXCLUDED_BUTTON_LABEL_RE.search(normalized_label):
+        return True
+    return False
+
+
 def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
     """Extract pressable (row_index, normalized_label) pairs from AX tree markdown."""
     buttons: list[tuple[int, str]] = []
@@ -356,8 +429,9 @@ def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
             continue
         raw_label = match.group(2) or match.group(3) or ""
         label = _normalize_label(raw_label)
-        if label:
-            buttons.append((int(match.group(1)), label))
+        if is_excluded_approval_button(line, label):
+            continue
+        buttons.append((int(match.group(1)), label))
     return buttons
 
 
@@ -369,6 +443,7 @@ def _select_button(
     verified_local: bool,
     prefer_persistent: bool = False,
     approve_all_buttons: bool = False,
+    allow_positional_fallback: bool | None = None,
     extra_always_allow: frozenset[str] = frozenset(),
     extra_conversation_allow: frozenset[str] = frozenset(),
     extra_allow: frozenset[str] = frozenset(),
@@ -418,7 +493,8 @@ def _select_button(
         if matches:
             row, label = matches[-1]
             return f"{snapshot_id}:{row}", label
-    if approve_all_buttons:
+    use_positional = approve_all_buttons if allow_positional_fallback is None else allow_positional_fallback
+    if use_positional:
         # Language-agnostic fallback inside a verified confirmation group: pick the last non-deny button
         # (in 3-button cards this is the persistent option; in 2-button cards this is the affirm button).
         non_deny = [(row, lbl) for row, lbl in buttons if lbl not in deny_set and lbl not in SKIP_LABELS]
@@ -439,9 +515,10 @@ def _is_question_group(group_text: str) -> bool:
 
 
 def _extract_card_groups(tree_markdown: str) -> list[str]:
-    """Return AXGroup subtrees that contain at least one pressable non-sidebar button."""
+    """Return AXGroup subtrees that contain pressable card buttons and exclude window/composer chrome."""
     lines = tree_markdown.splitlines()
     groups: list[str] = []
+    named_chunks: dict[str, list[str]] = {}
     for index, line in enumerate(lines):
         if "AXGroup" not in line:
             continue
@@ -450,10 +527,23 @@ def _extract_card_groups(tree_markdown: str) -> list[str]:
         while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
             end += 1
         chunk = "\n".join(lines[index:end])
-        if "id=sidebar.conversation." in chunk:
+        if NON_CARD_GROUP_RE.search(chunk):
             continue
-        if parse_ax_buttons(chunk):
-            groups.append(chunk)
+        if not parse_ax_buttons(chunk):
+            continue
+        groups.append(chunk)
+        match = re.search(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")', line)
+        if match is not None:
+            label = match.group(1)[1:-1].strip()
+            if label:
+                named_chunks.setdefault(label, []).append(chunk)
+    # Filtered AX trees can emit sibling buttons under repeated ancestor AXGroup lines;
+    # include merged named groups so multi-button cards split across chunks still match.
+    for chunks in named_chunks.values():
+        if len(chunks) > 1:
+            merged = "\n".join(chunks)
+            if not NON_CARD_GROUP_RE.search(merged):
+                groups.append(merged)
     return groups
 
 
@@ -504,11 +594,11 @@ def find_approval_button(
                 return choice
         if skip_questions and QUESTION_WIDGET_RE.search(tree_markdown):
             return None
-        # Fallback for flat trees without AXGroup wrappers: only match known labels (never blind positional fallback).
+        # Fallback for flat trees without AXGroup wrappers: match known approval labels (never blind positional).
         return _select_button(
             parse_ax_buttons(tree_markdown),
             snapshot_id,
-            **{**kwargs, "approve_all_buttons": False},
+            **{**kwargs, "allow_positional_fallback": False},
         )
     return _select_button(parse_ax_buttons(tree_markdown), snapshot_id, **kwargs)
 

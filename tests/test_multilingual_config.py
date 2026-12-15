@@ -165,3 +165,76 @@ def test_approver_uses_language_agnostic_query_when_approve_all_enabled():
     assert res.approved_count == 1
     assert backend.clicks == [21]
     assert "AXButton" in backend.queries[0]
+
+
+def test_model_selector_and_chrome_buttons_are_never_matched_even_with_approve_all():
+    composer_with_cancel = """- [0] AXWindow "Gemini - Chat"
+  - [10] AXGroup (Composer)
+    - [11] AXButton (取消) [actions=[press]]
+    - [12] AXButton (Neon，选择模型) [id=tab_stop_model_selector actions=[press]]
+    - [13] AXButton (Hydrogen) [actions=[press]]
+    - [14] AXButton (日常帮助) [actions=[press]]
+    - [15] AXButton (自动) [actions=[press]]
+    - [16] AXButton (使用麦克风 (⌘D)) [id=mic_button actions=[press]]"""
+    assert (
+        find_approval_button(
+            composer_with_cancel,
+            "s10",
+            prefer_persistent_allow=True,
+            approve_all_buttons=True,
+        )
+        is None
+    )
+
+    popover_menu = """- [0] AXWindow "Gemini - Chat"
+  - [10] AXGroup (选择模型)
+    - [20] AXButton (取消) [actions=[press]]
+    - [21] AXButton (Hydrogen) [actions=[press]]
+    - [22] AXButton (Carbon) [actions=[press]]"""
+    assert (
+        find_approval_button(
+            popover_menu,
+            "s11",
+            prefer_persistent_allow=True,
+            approve_all_buttons=True,
+        )
+        is None
+    )
+
+
+def test_repeated_named_group_chunks_still_match_multi_button_card():
+    split_tree = """- [0] AXWindow "Gemini - Native"
+  - AXGroup (工具授权)
+    - [1] AXButton (取消) [actions=press]
+  - AXGroup (工具授权)
+    - [2] AXButton (允许一次) [actions=press]
+  - AXGroup (工具授权)
+    - [3] AXButton (在此对话中允许) [actions=press]"""
+    assert find_approval_button(
+        split_tree, "s12", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s12:3", "在此对话中允许")
+
+
+def test_auto_backend_prefers_native_when_trusted(monkeypatch, tmp_path, capsys):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({"backend": "auto"}), encoding="utf-8")
+    monkeypatch.setattr(cli, "native_macos_ax_available", lambda: True)
+    monkeypatch.setattr(
+        cli,
+        "check_accessibility_status",
+        lambda **_: {
+            "platform": "darwin",
+            "macos": True,
+            "runtime_loaded": True,
+            "accessibility_trusted": True,
+            "app_name": "Gemini",
+            "bundle_id": None,
+            "app_pids": [123],
+            "window_count": 1,
+            "ready": True,
+        },
+    )
+    assert cli.main(["doctor", "--config", str(cfg_file), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["accessibility_trusted"] is True
+    assert out["ready"] is True

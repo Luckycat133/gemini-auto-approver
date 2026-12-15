@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-15
+
+### Added
+- Support `--backend auto` (and `"backend": "auto"` in JSON config) to prefer native macOS `AXUIElement` when trusted and fall back to `cua-driver` otherwise.
+- Rate-limited startup and warning logs (`tree_truncated`, `window_state_unavailable`) in `watch` mode so scan stalls are never silent.
+
+### Fixed
+- **Model-selector & app-chrome guard**: Hard-exclude `tab_stop_model_selector`, composer/toolbar chrome buttons, and model option labels (`Hydrogen`, `Neon`, `Carbon`, `Auto`, `选择模型`, etc.) from `parse_ax_buttons`, card-group extraction, and `CuaDriverBackend` token whitelisting so `approve_all_buttons` can never click the model picker or downgrade models.
+- **Native AX traversal performance**: Prioritize the conversation pane (`AXSplitGroup` reverse order), bound sidebar `AXOutline` walks to `AXVisibleRows`, scan only the recent tail of long conversation `AXScrollArea` lists, prune non-interactive roles (`AXScrollBar`, `AXToolbar`, `AXTextArea`, etc.), deduplicate repeated ancestor `AXGroup` headers, and emit question-widget roles (`AXRadioButton`, `AXCheckBox`, `AXTextField`).
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

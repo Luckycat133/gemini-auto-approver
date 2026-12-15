@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any
 from . import __version__
 from .approver import ApproverConfig, AXBackend, MacGeminiApprover, ScanResult, _normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
-from .macos_ax import check_accessibility_status
+from .macos_ax import check_accessibility_status, native_macos_ax_available
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config/gemini-auto-approver/config.json"
 
@@ -49,9 +50,9 @@ def _resolve_config_path(args: argparse.Namespace) -> Path | None:
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--backend",
-        choices=("native", "cua-driver"),
+        choices=("native", "cua-driver", "auto"),
         default="native",
-        help="Use native Accessibility (default) or the installed cua-driver CLI for Gemini.app only.",
+        help="Use native Accessibility (default), cua-driver, or auto (native when trusted, else cua-driver).",
     )
     parser.add_argument("--app", default=APP_NAME, help="Target macOS application name (default: Gemini).")
     parser.add_argument("--bundle-id", default=None, help="Optional macOS bundle identifier for process targeting.")
@@ -232,10 +233,13 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
     file_cfg = load_config_file(config_path) if config_path is not None else {}
 
     selected_backend = args.backend
-    if selected_backend == "native" and file_cfg.get("backend") in {"native", "cua-driver"}:
+    if selected_backend == "native" and file_cfg.get("backend") in {"native", "cua-driver", "auto"}:
         # Only override default when user didn't pass --backend explicitly.
         if argv is None or "--backend" not in argv:
             selected_backend = str(file_cfg["backend"])
+
+    if selected_backend == "auto":
+        selected_backend = "native" if native_macos_ax_available() else "cua-driver"
 
     app_config = _config_from_args(args, file_cfg) if args.command in {"once", "watch"} else None
 
@@ -282,12 +286,38 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
 
     if args.command == "watch":
         interval = args.interval if args.interval is not None else float(file_cfg.get("interval", 3.0))
+        if not args.as_json:
+            print(
+                f"gemini-auto-approve v{__version__} watching {app_config.app_name} "
+                f"(backend={selected_backend}, interval={interval:.1f}s, "
+                f"prefer_persistent={app_config.prefer_persistent_allow}, "
+                f"approve_all={app_config.approve_all_buttons})",
+                flush=True,
+            )
+        last_warn_ts = 0.0
+        last_warn_key: tuple[str, ...] = ()
 
         def _emit(res: ScanResult) -> None:
+            nonlocal last_warn_ts, last_warn_key
             if args.as_json:
                 print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
             elif res.actions:
                 print(_format_scan_text(res, dry_run=app_config.dry_run), flush=True)
+            elif res.skipped_reasons:
+                warn_reasons = tuple(
+                    r
+                    for r in res.skipped_reasons
+                    if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
+                )
+                now = time.monotonic()
+                if warn_reasons and (warn_reasons != last_warn_key or now - last_warn_ts >= 60.0):
+                    last_warn_key = warn_reasons
+                    last_warn_ts = now
+                    print(
+                        f"WARNING: scan skipped ({', '.join(warn_reasons)}) "
+                        f"[backend={selected_backend}, windows={res.windows_scanned}]",
+                        flush=True,
+                    )
 
         approver.watch(
             interval=interval,

@@ -189,3 +189,22 @@ def test_unknown_foreground_status_is_not_background(driver):
     assert client.list_apps("Gemini") == responses["list_apps"]
     del responses["list_apps"]["apps"][0]["active"]
     assert client.list_apps("Gemini") is None
+
+
+def test_allow_all_buttons_never_whitelists_model_selector_or_chrome(driver):
+    calls, responses = driver
+    responses["get_window_state"]["tree_markdown"] = """- [0] AXWindow "Gemini - Chat"
+  - [11] AXButton (Neon，选择模型) [id=tab_stop_model_selector actions=[press]]
+  - [12] AXButton (Hydrogen) [actions=[press]]
+  - [13] AXButton (日常帮助) [actions=[press]]
+  - [14] AXButton (使用麦克风 (⌘D)) [id=mic_button actions=[press]]
+  - [15] AXButton (在此对话中允许) [actions=[press]]"""
+    client = CuaDriverBackend(allow_all_buttons=True)
+    client.list_windows("Gemini")
+    assert client.get_window_state(**QUERY)
+    for bad_row in (11, 12, 13, 14):
+        assert client.click(f"snap:{bad_row}") is None
+    assert all(tool != "click" for tool, _ in calls)
+    # Re-read snapshot since rejected click clears tokens, then verify valid approval button works
+    assert client.get_window_state(**QUERY)
+    assert client.click("snap:15") == {"ok": True}

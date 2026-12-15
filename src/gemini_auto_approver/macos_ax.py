@@ -26,6 +26,24 @@ _K_AX_VALUE_CGSIZE_TYPE = 2
 _MAX_SNAPSHOTS = 4
 _DEFAULT_MAX_ELEMENTS = 2000
 _DEFAULT_TIMEOUT_MS = 20000
+_MAX_OUTLINE_FALLBACK_ROWS = 48
+_MAX_CONVERSATION_TAIL_CHILDREN = 10
+_SKIP_DESCEND_ROLES = frozenset(
+    {
+        "AXScrollBar",
+        "AXMenuBar",
+        "AXToolbar",
+        "AXSplitter",
+        "AXTextArea",
+        "AXImage",
+        "AXUnknown",
+        "AXStaticText",
+        "AXButton",
+        "AXColumn",
+        "AXWebArea",
+    }
+)
+_QUESTION_WIDGET_ROLES = frozenset({"AXRadioButton", "AXCheckBox", "AXTextField"})
 _LSAPPINFO_PID_RE = re.compile(r'"?pid"?\s*=\s*(\d+)', re.IGNORECASE)
 
 
@@ -343,19 +361,52 @@ class NativeAXRuntime:
         win_title = self._ax_str(root, "AXTitle").replace('"', "'").strip()
         lines: list[str] = [f'- [0] AXWindow "{win_title}"']
         retained_elements: dict[int, int] = {}
-        queue: deque[tuple[int, tuple[str, ...]]] = deque([(root, ())])
+        queue: deque[tuple[int, tuple[str, ...], str]] = deque([(root, (), "")])
         visited = 0
         row_idx = 0
         truncated = False
+        last_groups: tuple[str, ...] = ()
 
         def append_context(groups: tuple[str, ...], line: str) -> None:
-            for depth, group in enumerate(groups):
-                lines.append("  " * depth + f"- AXGroup ({group})")
+            nonlocal last_groups
+            common = 0
+            while common < len(groups) and common < len(last_groups) and groups[common] == last_groups[common]:
+                common += 1
+            for depth in range(common, len(groups)):
+                lines.append("  " * depth + f"- AXGroup ({groups[depth]})")
             lines.append("  " * len(groups) + line)
+            last_groups = groups
+
+        def enqueue_array(
+            arr_ref: int,
+            groups: tuple[str, ...],
+            parent_role: str,
+            *,
+            reverse: bool = False,
+            tail_limit: int | None = None,
+            head_limit: int | None = None,
+        ) -> None:
+            if int(self._cf.CFGetTypeID(c_void_p(arr_ref))) != self._cf_arr_tid:
+                return
+            child_count = int(self._cf.CFArrayGetCount(c_void_p(arr_ref)))
+            if child_count <= 0:
+                return
+            start = 0
+            stop = child_count
+            if tail_limit is not None and child_count > tail_limit:
+                start = child_count - tail_limit
+            elif head_limit is not None and child_count > head_limit:
+                stop = head_limit
+            indices = range(stop - 1, start - 1, -1) if reverse else range(start, stop)
+            for cidx in indices:
+                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), cidx) or 0)
+                if child:
+                    self._retain(child)
+                    queue.append((child, groups, parent_role))
 
         try:
             while queue and visited < max_elements and time.monotonic() < deadline:
-                cur, groups = queue.popleft()
+                cur, groups, parent_role = queue.popleft()
                 visited += 1
                 keep_cur = False
                 try:
@@ -367,7 +418,7 @@ class NativeAXRuntime:
                         if not title and not desc:
                             desc = self._ax_child_static_text(cur)
                         label = title or desc
-                        haystack = f"{label} {ident}".casefold()
+                        haystack = f"{role} {label} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
                             enabled = self._ax_bool(cur, "AXEnabled")
                             pressable = self._ax_supports_press(cur)
@@ -390,6 +441,13 @@ class NativeAXRuntime:
                             if pressable and enabled is not False:
                                 retained_elements[row_idx] = cur
                                 keep_cur = True
+                    elif role in _QUESTION_WIDGET_ROLES:
+                        label = (self._ax_str(cur, "AXTitle") or self._ax_str(cur, "AXDescription")).strip()
+                        safe_label = label.replace("(", "[").replace(")", "]")
+                        haystack = f"{role} {label}".casefold()
+                        if not query_terms or any(term in haystack for term in query_terms):
+                            row_idx += 1
+                            append_context(groups, f"- [{row_idx}] {role} ({safe_label})")
                     elif role == "AXGroup":
                         group_label = (self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")).strip()
                         lowered = group_label.casefold()
@@ -409,16 +467,51 @@ class NativeAXRuntime:
                             safe_text = text.replace('"', "'").replace("\n", " ")
                             append_context(groups, f'- AXStaticText = "{safe_text}"')
 
+                    if role in _SKIP_DESCEND_ROLES:
+                        continue
+
+                    if role == "AXOutline":
+                        # Bound large sidebars (400+ rows) to currently visible rows first so polling stays <200ms.
+                        vis_ref = self._ax_attr(cur, "AXVisibleRows")
+                        if vis_ref:
+                            try:
+                                if (
+                                    int(self._cf.CFGetTypeID(c_void_p(vis_ref))) == self._cf_arr_tid
+                                    and int(self._cf.CFArrayGetCount(c_void_p(vis_ref))) > 0
+                                ):
+                                    enqueue_array(vis_ref, groups, role)
+                                    continue
+                            finally:
+                                self._release(vis_ref)
+                        children_ref = self._ax_attr(cur, "AXChildren")
+                        if children_ref:
+                            try:
+                                enqueue_array(
+                                    children_ref,
+                                    groups,
+                                    role,
+                                    head_limit=_MAX_OUTLINE_FALLBACK_ROWS,
+                                )
+                            finally:
+                                self._release(children_ref)
+                        continue
+
                     children_ref = self._ax_attr(cur, "AXChildren")
                     if children_ref:
                         try:
-                            if int(self._cf.CFGetTypeID(c_void_p(children_ref))) == self._cf_arr_tid:
-                                child_count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
-                                for cidx in range(child_count):
-                                    child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
-                                    if child:
-                                        self._retain(child)
-                                        queue.append((child, groups))
+                            if role == "AXSplitGroup":
+                                # Inspect conversation pane before sidebar.
+                                enqueue_array(children_ref, groups, role, reverse=True)
+                            elif role == "AXGroup" and parent_role == "AXScrollArea":
+                                # Active confirmation cards sit at the tail of long conversations.
+                                enqueue_array(
+                                    children_ref,
+                                    groups,
+                                    role,
+                                    tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
+                                )
+                            else:
+                                enqueue_array(children_ref, groups, role)
                         finally:
                             self._release(children_ref)
                 finally:

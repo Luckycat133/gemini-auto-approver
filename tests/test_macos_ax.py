@@ -118,3 +118,88 @@ def test_check_accessibility_status_non_macos(monkeypatch):
     assert status["macos"] is False
     assert status["ready"] is False
     assert status["accessibility_trusted"] is False
+
+
+def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
+    nodes: dict[int, dict[str, str]] = {
+        1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Busy"},
+        2: {"AXRole": "AXSplitGroup"},
+        3: {"AXRole": "AXGroup"},  # sidebar
+        4: {"AXRole": "AXOutline"},
+        5: {"AXRole": "AXGroup"},  # conversation pane
+        6: {"AXRole": "AXScrollArea"},
+        7: {"AXRole": "AXGroup"},  # 80 historical turns + 1 active card at tail
+    }
+    arrays: dict[int, list[int]] = {
+        200: [1],
+        1001: [2],
+        1002: [3, 5],
+        1003: [4],
+        1005: [6],
+        1006: [7],
+    }
+    # 100 sidebar rows, only 2 visible
+    sidebar_rows = list(range(2000, 2100))
+    for r in sidebar_rows:
+        nodes[r] = {"AXRole": "AXButton", "AXDescription": f"Chat {r}", "AXIdentifier": f"sidebar.conversation.c_{r}"}
+    arrays[1004] = sidebar_rows
+    visible_rows_ref = 9004
+    arrays[visible_rows_ref] = sidebar_rows[:2]
+
+    # 80 old conversation turns + active approval card at the end
+    conv_children: list[int] = []
+    for idx in range(80):
+        nid = 3000 + idx
+        nodes[nid] = {"AXRole": "AXStaticText", "AXValue": f"old turn {idx}"}
+        conv_children.append(nid)
+    card_group = 4000
+    nodes[card_group] = {"AXRole": "AXGroup", "AXDescription": "要运行命令吗？"}
+    nodes[4001] = {"AXRole": "AXButton", "AXDescription": "取消", "AXIdentifier": "tab_stop_取消"}
+    nodes[4002] = {"AXRole": "AXButton", "AXDescription": "在此对话中允许"}
+    arrays[1000 + card_group] = [4001, 4002]
+    conv_children.append(card_group)
+    arrays[1007] = conv_children
+
+    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
+    runtime._cf_arr_tid = 1
+    runtime._lock = threading.Lock()
+    runtime._snapshots = collections.OrderedDict()
+    runtime._asvc = SimpleNamespace(
+        AXUIElementCreateApplication=lambda _pid: 100,
+        AXUIElementPerformAction=lambda _elem, _action: 0,
+    )
+    runtime._cf = SimpleNamespace(
+        CFGetTypeID=lambda _ref: 1,
+        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
+        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
+    )
+
+    def fake_ax_attr(elem, attr):
+        if attr == "AXWindows":
+            return 200 if elem == 100 else None
+        if attr == "AXVisibleRows":
+            return visible_rows_ref if elem == 4 else None
+        if attr == "AXChildren":
+            return 1000 + elem if 1000 + elem in arrays else None
+        return None
+
+    runtime._ax_attr = fake_ax_attr
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    runtime._ax_bool = lambda *_: True
+    runtime._ax_supports_press = lambda *_: True
+    runtime._cfstr = lambda _text: 999
+    runtime._retain = lambda elem: elem
+    runtime._release = lambda _elem: None
+
+    result = runtime.get_window_state(
+        pid=1,
+        window_id=0,
+        query="AXButton|sidebar.conversation.",
+        max_elements=80,
+        timeout_ms=5000,
+    )
+    assert result is not None
+    assert result["truncated"] is False
+    assert "在此对话中允许" in result["tree_markdown"]
+    assert "c_2000" in result["tree_markdown"]
+    assert "c_2099" not in result["tree_markdown"]
