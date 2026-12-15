@@ -1126,11 +1126,19 @@ class MacGeminiApprover:
         max_iterations: int | None = None,
         stop_event: threading.Event | None = None,
         on_scan: Callable[[ScanResult], None] | None = None,
+        max_backoff_seconds: float = 30.0,
     ) -> int:
-        """Continuously poll Gemini.app windows and approve matching cards."""
+        """Continuously poll Gemini.app windows and approve matching cards.
+
+        When scans repeatedly fail with ``tree_truncated`` or ``window_state_unavailable``,
+        adaptively backs off the sleep interval (up to ``max_backoff_seconds``) so a busy
+        ``Gemini.app`` is not pegged at 100% CPU, resetting immediately on any clean scan.
+        """
         poll_interval = max(0.2, float(interval))
+        backoff_cap = max(poll_interval, float(max_backoff_seconds))
         total_approved = 0
         iterations = 0
+        consecutive_stalls = 0
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
@@ -1142,11 +1150,20 @@ class MacGeminiApprover:
                 iterations += 1
                 if max_iterations is not None and iterations >= max_iterations:
                     break
+                is_stall = not result.actions and any(
+                    r in {"tree_truncated", "window_state_unavailable"} for r in result.skipped_reasons
+                )
+                if is_stall:
+                    consecutive_stalls += 1
+                    sleep_for = min(backoff_cap, poll_interval * (2 ** min(consecutive_stalls, 4)))
+                else:
+                    consecutive_stalls = 0
+                    sleep_for = poll_interval
                 if stop_event is not None:
-                    if stop_event.wait(poll_interval):
+                    if stop_event.wait(sleep_for):
                         break
                 else:
-                    self._sleep(poll_interval)
+                    self._sleep(sleep_for)
         except KeyboardInterrupt:
             pass
         return total_approved

@@ -238,3 +238,28 @@ def test_auto_backend_prefers_native_when_trusted(monkeypatch, tmp_path, capsys)
     out = json.loads(capsys.readouterr().out)
     assert out["accessibility_trusted"] is True
     assert out["ready"] is True
+
+
+def test_watch_applies_adaptive_backoff_on_truncation_and_resets_on_recovery():
+    class _TruncatingBackend(_SimpleBackend):
+        def __init__(self) -> None:
+            super().__init__('- [0] AXWindow "Gemini - Chat"\n')
+            self.calls = 0
+
+        def get_window_state(self, *, pid: int, window_id: int, query: str, max_elements: int, timeout_ms: int):
+            self.calls += 1
+            return {
+                "snapshot_id": f"s{self.calls}",
+                "tree_markdown": self.tree_markdown,
+                "truncated": self.calls <= 3,
+            }
+
+    sleeps: list[float] = []
+    approver = MacGeminiApprover(
+        ApproverConfig(verify_dismissal=False),
+        backend=_TruncatingBackend(),
+        sleep_fn=sleeps.append,
+    )
+    approver.watch(interval=3.0, max_iterations=5, max_backoff_seconds=20.0)
+    # 3 truncated scans -> 6s, 12s, 20s; 4th clean scan resets to 3s; 5th exits loop
+    assert sleeps == [6.0, 12.0, 20.0, 3.0]

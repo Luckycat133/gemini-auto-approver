@@ -305,12 +305,14 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 print(_format_scan_text(res, dry_run=app_config.dry_run), flush=True)
             elif res.skipped_reasons:
                 warn_reasons = tuple(
-                    r
-                    for r in res.skipped_reasons
-                    if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
+                    dict.fromkeys(
+                        r
+                        for r in res.skipped_reasons
+                        if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
+                    )
                 )
                 now = time.monotonic()
-                if warn_reasons and (warn_reasons != last_warn_key or now - last_warn_ts >= 60.0):
+                if warn_reasons and (warn_reasons != last_warn_key or now - last_warn_ts >= 300.0):
                     last_warn_key = warn_reasons
                     last_warn_ts = now
                     print(

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-15
+
+### Changed
+- Adaptively back off `watch()` polling intervals (up to 30s) on consecutive `tree_truncated` / `window_state_unavailable` scans to avoid pegging `Gemini.app` CPU when running on `cua-driver`, resetting immediately on any clean scan or approval.
+- Deduplicate repeated `skipped_reasons` in `watch` warning logs and throttle identical warnings to once every 5 minutes.
+
 ## [0.1.2] - 2026-12-15
 
 ### Added
