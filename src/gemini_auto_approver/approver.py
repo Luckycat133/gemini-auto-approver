@@ -1012,19 +1012,20 @@ class MacGeminiApprover:
                     if snap is None or tree is None:
                         result.skipped_reasons.append("window_state_unavailable")
                         continue
-                    if truncated:
-                        result.skipped_reasons.append("tree_truncated")
-                        continue
                     orig_title = extract_window_conversation_title(tree)
                     sidebar_rows = parse_sidebar_conversations(tree)
 
-                    found = self._match_button(
-                        tree,
-                        snap,
-                        target_chat_id=target_chat_id,
-                        truncated=truncated,
-                        skipped_reasons=result.skipped_reasons,
-                    )
+                    found: tuple[str, str] | None = None
+                    if truncated:
+                        result.skipped_reasons.append("tree_truncated")
+                    else:
+                        found = self._match_button(
+                            tree,
+                            snap,
+                            target_chat_id=target_chat_id,
+                            truncated=truncated,
+                            skipped_reasons=result.skipped_reasons,
+                        )
                     if found is not None:
                         action = self._execute_approval(
                             pid=pid,

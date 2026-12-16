@@ -290,3 +290,27 @@ def test_watch_loop_runs_bounded_iterations():
     assert total == 1
     assert seen == [1, 0]
     assert sleeps == [1.5]
+
+
+def test_truncated_active_chat_still_switches_to_untruncated_sidebar_chat():
+    state = _make_state(title="Other", active=False, truncated=True)
+
+    class SwitchingBackend(MockAXBackend):
+        def click(self, element_token: str):
+            res = super().click(element_token)
+            if element_token.endswith(":11"):
+                # Switched away from the huge truncated chat to the shorter pending chat.
+                self.state["truncated"] = False
+            return res
+
+    backend = SwitchingBackend(state)
+    approver = MacGeminiApprover(
+        ApproverConfig(restore_tab=False, switch_delay_seconds=0, verify_delay_seconds=0),
+        backend=backend,
+        sleep_fn=lambda _s: None,
+    )
+    res = approver.scan_and_approve_once()
+    assert backend.clicks == [11, 21]
+    assert res.approved_count == 1
+    assert res.actions[0].chat_id == "c_scheduled"
+    assert "tree_truncated" in res.skipped_reasons

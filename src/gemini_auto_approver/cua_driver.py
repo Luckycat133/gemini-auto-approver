@@ -140,7 +140,14 @@ class CuaDriverBackend:
         if not isinstance(invalidated, list) or snap in invalidated:
             return None
         if state.get("truncated") is not False:
-            return state if state.get("truncated") is True else None
+            if state.get("truncated") is not True:
+                return None
+            # Keep sidebar conversation navigation tokens valid even when a huge
+            # active transcript truncates the tail, while never whitelisting
+            # approval buttons inside a truncated view.
+            sidebar_rows = {row for row, _, _ in parse_sidebar_conversations(tree)}
+            self._tokens = {f"{snap}:{row}": (pid, window_id) for row in sidebar_rows}
+            return state
 
         # The approver decides which card and scope are appropriate. The transport
         # only accepts pressable rows in the latest validated Gemini snapshot.

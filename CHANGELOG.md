@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-16
+
+### Fixed
+- Allow background sidebar navigation away from a truncated long-transcript conversation (`truncated=True`) to other `"需要注意"` / `"needs attention"` sidebar conversations, while keeping approval clicks strictly blocked on truncated views. This prevents one 60+ turn chat from starving all other pending approvals under the `cua-driver` backend.
+- Raise native AX `_MAX_CONVERSATION_TAIL_CHILDREN` from `10` to `16` so multi-card tails are never missed.
+
 ## [0.1.3] - 2026-12-15
 
 ### Changed
