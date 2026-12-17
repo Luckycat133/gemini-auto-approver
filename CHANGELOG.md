@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-17
+
+### Fixed
+- Cap `cua-driver` `get_window_state` `timeout_ms` at `8000ms` (down from `20000ms`) and raise `watch()` adaptive stall backoff cap from `30s` to `90s` so long open transcripts do not peg `Gemini.app`'s main thread at ~100% CPU and starve its Mac Bridge heartbeats.
+
 ## [0.1.5] - 2026-12-17
 
 ### Fixed

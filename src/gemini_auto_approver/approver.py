@@ -1165,7 +1165,7 @@ class MacGeminiApprover:
         max_iterations: int | None = None,
         stop_event: threading.Event | None = None,
         on_scan: Callable[[ScanResult], None] | None = None,
-        max_backoff_seconds: float = 30.0,
+        max_backoff_seconds: float = 90.0,
     ) -> int:
         """Continuously poll Gemini.app windows and approve matching cards.
 
@@ -1194,7 +1194,7 @@ class MacGeminiApprover:
                 )
                 if is_stall:
                     consecutive_stalls += 1
-                    sleep_for = min(backoff_cap, poll_interval * (2 ** min(consecutive_stalls, 4)))
+                    sleep_for = min(backoff_cap, poll_interval * (2 ** min(consecutive_stalls, 5)))
                 else:
                     consecutive_stalls = 0
                     sleep_for = poll_interval

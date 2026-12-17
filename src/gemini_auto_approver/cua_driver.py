@@ -121,6 +121,7 @@ class CuaDriverBackend:
         self._tokens.clear()
         if type(pid) is not int or type(window_id) is not int or (pid, window_id) not in self._windows:
             return None
+        effective_timeout_ms = max(1000, min(int(timeout_ms), 8000))
         state = self._call(
             "get_window_state",
             pid=pid,
@@ -128,8 +129,8 @@ class CuaDriverBackend:
             include_screenshot=False,
             query=query,
             max_elements=max_elements,
-            timeout_ms=timeout_ms,
-            timeout=timeout_ms / 1000 + 5,
+            timeout_ms=effective_timeout_ms,
+            timeout=effective_timeout_ms / 1000 + 5,
         )
         if not state or _gemini_window(state) != (pid, window_id):
             return None
