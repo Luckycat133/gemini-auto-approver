@@ -204,23 +204,43 @@ def test_cli_tuning_keys_and_interval_guard_and_clamping(tmp_path, monkeypatch, 
     assert captured["interval"] == 3.0
 
 
-def test_cli_watch_resets_warning_dedupe_after_clean_scan_and_prefixes_timestamps(monkeypatch, capsys):
+def test_cli_watch_throttles_warnings_per_reason_for_300s_across_clean_and_flapping_scans(monkeypatch, capsys):
     import re
 
     from gemini_auto_approver.approver import ApprovalAction, ScanResult
 
     ts_re = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ")
+    clock = [1000.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
 
     def fake_watch(self, *, interval, dry_run, target_chat_id, on_scan, **_kwargs):
-        # 1. Truncated warning -> emitted
+        # t=1000: tree_truncated -> emitted
         on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
-        # 2. Immediate duplicate warning -> suppressed
+        # t=1010: immediate duplicate -> suppressed
+        clock[0] = 1010.0
         on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
-        # 3. Clean scan -> resets last_warn_key
+        # t=1020: intermittent clean scan -> must NOT reset throttle
+        clock[0] = 1020.0
         on_scan(ScanResult(windows_scanned=1, skipped_reasons=[]))
-        # 4. Same warning after clean scan -> emitted again
+        # t=1030: tree_truncated after clean scan -> still suppressed (<300s)
+        clock[0] = 1030.0
         on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
-        # 5. Approval action -> emitted with timestamp
+        # t=1040: window_state_unavailable flap -> emitted independently
+        clock[0] = 1040.0
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["window_state_unavailable"]))
+        # t=1050: alternating back to tree_truncated -> still suppressed (<300s)
+        clock[0] = 1050.0
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
+        # t=1060: window_state_unavailable again -> suppressed (<300s)
+        clock[0] = 1060.0
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["window_state_unavailable"]))
+        # t=1301: both reasons -> only tree_truncated has elapsed >=300s (1301-1000=301; 1301-1040=261)
+        clock[0] = 1301.0
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated", "window_state_unavailable"]))
+        # t=1341: window_state_unavailable has now elapsed >=300s -> emitted
+        clock[0] = 1341.0
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["window_state_unavailable"]))
+        # Approval action -> emitted with timestamp
         on_scan(
             ScanResult(
                 windows_scanned=1,
@@ -234,8 +254,12 @@ def test_cli_watch_resets_warning_dedupe_after_clean_scan_and_prefixes_timestamp
     assert cli.main(["watch", "--interval", "1.0"], backend=backend) == 0
     lines = capsys.readouterr().out.splitlines()
     assert ts_re.match(lines[0]) and "watching Gemini" in lines[0]
-    warn_lines = [line for line in lines if "WARNING: scan skipped (tree_truncated)" in line]
-    assert len(warn_lines) == 2
+    warn_lines = [line for line in lines if "WARNING: scan skipped (" in line]
+    assert len(warn_lines) == 4
+    assert "WARNING: scan skipped (tree_truncated)" in warn_lines[0]
+    assert "WARNING: scan skipped (window_state_unavailable)" in warn_lines[1]
+    assert "WARNING: scan skipped (tree_truncated)" in warn_lines[2]
+    assert "WARNING: scan skipped (window_state_unavailable)" in warn_lines[3]
     assert all(ts_re.match(line) for line in warn_lines)
     action_header = [line for line in lines if "Scanned 1 window(s): 1 matched, 1 approved" in line]
     assert len(action_header) == 1

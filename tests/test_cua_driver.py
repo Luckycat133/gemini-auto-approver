@@ -236,3 +236,36 @@ def test_status_is_ready_when_truncated_has_valid_snapshot_and_tree(driver):
     responses["get_window_state"]["tree_markdown"] = "   "
     status_empty = CuaDriverBackend().status()
     assert status_empty["ready"] is False
+
+
+def test_get_window_state_caps_timeout_ms_at_8000_and_floors_at_1000(driver):
+    calls, _ = driver
+    client = CuaDriverBackend()
+    client.list_windows("Gemini")
+    assert client.get_window_state(**{**QUERY, "timeout_ms": 20000}) is not None
+    assert calls[-1][0] == "get_window_state"
+    assert calls[-1][1]["timeout_ms"] == 8000
+
+    assert client.get_window_state(**{**QUERY, "timeout_ms": 250}) is not None
+    assert calls[-1][1]["timeout_ms"] == 1000
+
+    assert client.get_window_state(**{**QUERY, "timeout_ms": 4500}) is not None
+    assert calls[-1][1]["timeout_ms"] == 4500
+
+
+def test_truncated_snapshot_allows_sidebar_click_but_blocks_approval_buttons(driver):
+    calls, responses = driver
+    responses["get_window_state"]["truncated"] = True
+    client = CuaDriverBackend(allow_all_buttons=True)
+    client.list_windows("Gemini")
+    state = client.get_window_state(**QUERY)
+    assert state is not None and state["truncated"] is True
+    # Approval buttons must never be clickable from a truncated snapshot
+    assert client.click("snap:21") is None
+    assert all(tool != "click" for tool, _ in calls)
+    # Re-read truncated snapshot and verify sidebar row IS clickable
+    state = client.get_window_state(**QUERY)
+    assert state is not None and state["truncated"] is True
+    assert client.click("snap:11") == {"ok": True}
+    assert calls[-1][0] == "click"
+    assert calls[-1][1]["element_token"] == "snap:11"

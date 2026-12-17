@@ -11,6 +11,8 @@ from gemini_auto_approver.approver import (
     MacGeminiApprover,
     find_approval_button,
     find_local_approval_button,
+    parse_ax_buttons,
+    parse_sidebar_conversations,
     sidebar_title_matches,
 )
 
@@ -459,3 +461,250 @@ def test_find_local_approval_button_forwards_extra_and_mode_options():
         extra_deny=frozenset({"noway"}),
         approve_all_buttons=True,
     ) == ("s2:21", "gonow")
+
+
+def test_press_action_regex_rejects_wordpress_and_express_labels_without_press_action():
+    tree = (
+        '- [0] AXWindow "Gemini - WordPress"\n'
+        '  - [10] AXButton (“WordPress”，需要注意) [id=sidebar.conversation.c_wp actions=[show_menu]]\n'
+        '  - [11] AXButton (“Express”，需要注意) [id=sidebar.conversation.c_exp]\n'
+        '  - [12] AXButton (“RealChat”，需要注意) [id=sidebar.conversation.c_real actions=[show_menu, press]]\n'
+        '  - [13] AXButton (“CuaChat”，需要注意) [id=sidebar.conversation.c_cua, press]\n'
+        '  - [20] AXButton (Cancel) [actions=[press]]\n'
+        '  - [21] AXButton (WordPress) [actions=[show_menu]]\n'
+        '  - [22] AXButton (Express) [id=btn_express]\n'
+        '  - [23] AXButton (Allow) [actions=press]\n'
+        '  - [24] AXButton (允许一次) [press]\n'
+    )
+    assert parse_ax_buttons(tree) == [(20, "cancel"), (23, "allow"), (24, "允许一次")]
+    assert parse_sidebar_conversations(tree) == [
+        (12, "c_real", "“RealChat”，需要注意"),
+        (13, "c_cua", "“CuaChat”，需要注意"),
+    ]
+
+
+def test_local_mode_skips_question_groups_and_guards_positional_fallback():
+    question_tree = (
+        '- [0] AXWindow "Gemini - Scheduled"\n'
+        '  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n'
+        "  - AXGroup (要运行命令吗？)\n"
+        '    - AXStaticText = "在您的电脑上运行"\n'
+        "    - [15] AXRadioButton (Option A)\n"
+        "    - [20] AXButton (取消) [actions=[press]]\n"
+        "    - [21] AXButton (允许) [actions=[press]]\n"
+    )
+    assert find_local_approval_button(question_tree, "s1", approve_all_buttons=True, skip_questions=True) is None
+    assert find_local_approval_button(question_tree, "s1", approve_all_buttons=True, skip_questions=False) == (
+        "s1:21",
+        "允许",
+    )
+
+    # MacGeminiApprover forwards skip_questions through _local_label_kwargs()
+    class _StaticBackend:
+        def __init__(self, tree: str) -> None:
+            self.tree = tree
+            self.clicks: list[int] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, **kwargs):
+            return {"snapshot_id": "s1", "truncated": False, "tree_markdown": self.tree}
+
+        def click(self, element_token: str):
+            self.clicks.append(int(element_token.rsplit(":", 1)[1]))
+            return {"ok": True}
+
+    q_backend = _StaticBackend(question_tree)
+    q_approver = MacGeminiApprover(
+        ApproverConfig(require_local_context=True, approve_all_buttons=True, skip_questions=True),
+        backend=q_backend,
+    )
+    q_res = q_approver.scan_and_approve_once()
+    assert q_res.approved_count == 0
+    assert q_backend.clicks == []
+
+    # Positional fallback is guarded by 2 <= len(group_buttons) <= 4 (5 buttons must not trigger positional fallback)
+    noisy_tree = (
+        '- [0] AXWindow "Gemini - Scheduled"\n'
+        '  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n'
+        "  - AXGroup (Run Script?)\n"
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"\n'
+        "    - [20] AXButton (Cancel) [actions=[press]]\n"
+        "    - [21] AXButton (Deny) [actions=[press]]\n"
+        "    - [22] AXButton (Reject) [actions=[press]]\n"
+        "    - [23] AXButton (CustomFoo) [actions=[press]]\n"
+        "    - [24] AXButton (CustomBar) [actions=[press]]\n"
+    )
+    assert find_local_approval_button(noisy_tree, "s2", approve_all_buttons=True) is None
+
+
+def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
+    class QueryEnforcingBackend:
+        def __init__(self, *, active_chat: str, card_lines: list[str], ineffective: bool = False) -> None:
+            self.active_chat = active_chat
+            self.card_lines = card_lines
+            self.ineffective = ineffective
+            self.pending = True
+            self.clicks: list[int] = []
+            self.queries: list[str] = []
+            self.snapshots = 0
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, *, pid: int, window_id: int, query: str, max_elements: int, timeout_ms: int):
+            self.snapshots += 1
+            self.queries.append(query)
+            title = "Other" if self.active_chat == "c_other" else "Scheduled"
+            lines = [
+                f'- [0] AXWindow "Gemini - {title}" [actions=[raise]]',
+                '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]',
+                '  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]',
+            ]
+            if self.pending and self.active_chat == "c_scheduled":
+                lines.extend(self.card_lines)
+            terms = [t.strip().casefold() for t in query.split("|") if t.strip()]
+
+            def _matches(line: str) -> bool:
+                if "AXGroup" in line or not terms:
+                    return True
+                low = line.casefold()
+                return any(term in low for term in terms)
+
+            filtered = "\n".join(line for line in lines if _matches(line))
+            return {"snapshot_id": f"s{self.snapshots}", "truncated": False, "tree_markdown": filtered}
+
+        def click(self, element_token: str):
+            row = int(element_token.rsplit(":", 1)[1])
+            self.clicks.append(row)
+            if row == 11:
+                self.active_chat = "c_scheduled"
+            elif row == 21 and not self.ineffective:
+                self.pending = False
+            return {"ok": True}
+
+    # 1. Sidebar switch with require_local=False and approve_all_buttons=True on Japanese card:
+    #    Previously chat_id != None forced LOCAL_CARD_QUERY during verify, dropping Japanese buttons.
+    jp_card = [
+        "  - AXGroup (確認)",
+        "    - [20] AXButton (キャンセル) [actions=[press]]",
+        "    - [21] AXButton (常に許可) [actions=[press]]",
+    ]
+    jp_backend = QueryEnforcingBackend(active_chat="c_other", card_lines=jp_card, ineffective=True)
+    jp_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=False,
+            approve_all_buttons=True,
+            prefer_persistent_allow=True,
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=jp_backend,
+        sleep_fn=lambda _s: None,
+    )
+    jp_res = jp_approver.scan_and_approve_once()
+    assert jp_backend.clicks == [11, 21]
+    assert jp_res.matched_count == 1
+    # Because verify query kept ALL_BUTTONS_QUERY (AXButton), ineffective click is properly detected!
+    assert jp_res.actions[0].verified_dismissed is False
+    assert all("AXButton" in q and "sidebar.conversation." in q for q in jp_backend.queries)
+    assert all("on your" not in q for q in jp_backend.queries)
+
+    # 2. Local mode + approve_all_buttons=True must include both AXButton AND local static text phrases.
+    local_jp_card = [
+        "  - AXGroup (Run Script?)",
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"',
+        "    - [20] AXButton (キャンセル) [actions=[press]]",
+        "    - [21] AXButton (常に許可) [actions=[press]]",
+    ]
+    local_backend = QueryEnforcingBackend(active_chat="c_scheduled", card_lines=local_jp_card)
+    local_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=True,
+            approve_all_buttons=True,
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=local_backend,
+        sleep_fn=lambda _s: None,
+    )
+    local_res = local_approver.scan_and_approve_once()
+    assert local_res.approved_count == 1
+    assert local_res.actions[0].verified_dismissed is True
+    assert all("AXButton" in q and "on your" in q for q in local_backend.queries)
+
+    # 3. Configured extra_* labels are appended to queries even when approve_all/prefer_persistent are False.
+    extra_card = [
+        "  - AXGroup (Run Script?)",
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"',
+        "    - [20] AXButton (NoWay) [actions=[press]]",
+        "    - [21] AXButton (GoNow) [actions=[press]]",
+    ]
+    extra_backend = QueryEnforcingBackend(active_chat="c_scheduled", card_lines=extra_card, ineffective=True)
+    extra_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=True,
+            extra_deny=("NoWay",),
+            extra_allow=("GoNow",),
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=extra_backend,
+        sleep_fn=lambda _s: None,
+    )
+    extra_res = extra_approver.scan_and_approve_once()
+    assert extra_backend.clicks == [21]
+    assert extra_res.actions[0].verified_dismissed is False
+    assert all("GoNow" in q and "NoWay" in q for q in extra_backend.queries)
+
+
+def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
+    class _StallingBackend:
+        def __init__(self, *, mode: str) -> None:
+            self.mode = mode
+            self.calls = 0
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            self.calls += 1
+            if self.mode == "ax_unavailable" and self.calls <= 8:
+                return None
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, **kwargs):
+            return {
+                "snapshot_id": f"s{self.calls}",
+                "truncated": self.mode == "truncated" and self.calls <= 8,
+                "tree_markdown": '- [0] AXWindow "Gemini - Chat"\n',
+            }
+
+        def click(self, element_token: str):
+            return {"ok": True}
+
+    sleeps_trunc: list[float] = []
+    approver_trunc = MacGeminiApprover(
+        ApproverConfig(verify_dismissal=False),
+        backend=_StallingBackend(mode="truncated"),
+        sleep_fn=sleeps_trunc.append,
+    )
+    approver_trunc.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
+    # 8 truncated stalls -> 2, 4, 8, 16, 32, 64, 90, 90; 9th clean scan resets to 1.0; 10th exits
+    assert sleeps_trunc == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
+
+    sleeps_unavail: list[float] = []
+    approver_unavail = MacGeminiApprover(
+        ApproverConfig(verify_dismissal=False),
+        backend=_StallingBackend(mode="ax_unavailable"),
+        sleep_fn=sleeps_unavail.append,
+    )
+    approver_unavail.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
+    assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]

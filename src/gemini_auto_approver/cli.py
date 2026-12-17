@@ -366,11 +366,9 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 f"approve_all={app_config.approve_all_buttons})",
                 flush=True,
             )
-        last_warn_ts = 0.0
-        last_warn_key: tuple[str, ...] = ()
+        last_warn_ts_by_reason: dict[str, float] = {}
 
         def _emit(res: ScanResult) -> None:
-            nonlocal last_warn_ts, last_warn_key
             if args.as_json:
                 print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
                 return
@@ -381,17 +379,18 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                     if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
                 )
             )
-            if not warn_reasons:
-                last_warn_key = ()
             if res.actions:
                 print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
             elif warn_reasons:
                 now = time.monotonic()
-                if warn_reasons != last_warn_key or now - last_warn_ts >= 300.0:
-                    last_warn_key = warn_reasons
-                    last_warn_ts = now
+                to_emit = tuple(
+                    r for r in warn_reasons if now - last_warn_ts_by_reason.get(r, -math.inf) >= 300.0
+                )
+                if to_emit:
+                    for r in to_emit:
+                        last_warn_ts_by_reason[r] = now
                     print(
-                        f"[{_timestamp()}] WARNING: scan skipped ({', '.join(warn_reasons)}) "
+                        f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
                         f"[backend={selected_backend}, windows={res.windows_scanned}]",
                         flush=True,
                     )

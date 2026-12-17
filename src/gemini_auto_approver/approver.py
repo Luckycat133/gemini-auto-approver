@@ -22,6 +22,9 @@ LOCAL_MACHINE_CARD_RE = re.compile(
 AX_BUTTON_LINE_RE = re.compile(
     r'^\s*-\s*\[(\d+)\]\s+AXButton\s+(?:"([^"]+)"|\(([^)]+)\))',
 )
+AX_PRESS_ACTION_RE = re.compile(
+    r"(?:\bactions=(?:\[[^\]]*\bpress\b|press\b)|\[(?:[^\[\]]*[\s,])?press(?:[\s,][^\[\]]*)?\]\s*$)"
+)
 AX_SHORTCUT_SUFFIX_RE = re.compile(
     r"[，,]\s*(?:键盘快捷键为|keyboard shortcut).*$",
     re.IGNORECASE,
@@ -425,7 +428,7 @@ def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
     buttons: list[tuple[int, str]] = []
     for line in tree_markdown.splitlines():
         match = AX_BUTTON_LINE_RE.match(line)
-        if not match or "press" not in line or "disabled=true" in line:
+        if not match or not AX_PRESS_ACTION_RE.search(line) or "disabled=true" in line:
             continue
         raw_label = match.group(2) or match.group(3) or ""
         label = _normalize_label(raw_label)
@@ -611,6 +614,7 @@ def find_local_approval_button(
     prefer_conversation_allow: bool | None = None,
     prefer_persistent_allow: bool = False,
     approve_all_buttons: bool = False,
+    skip_questions: bool = True,
     target_chat_id: str | None = None,
     extra_always_allow: frozenset[str] = frozenset(),
     extra_conversation_allow: frozenset[str] = frozenset(),
@@ -648,14 +652,18 @@ def find_local_approval_button(
     found: tuple[str, str] | None = None
     for chunks in groups.values():
         group = "\n".join(chunks)
+        if skip_questions and _is_question_group(group):
+            continue
         if LOCAL_MACHINE_CARD_RE.search(group):
+            group_buttons = parse_ax_buttons(group)
             choice = _select_button(
-                parse_ax_buttons(group),
+                group_buttons,
                 snapshot_id,
                 prefer=prefer,
                 verified_local=current is not None,
                 prefer_persistent=prefer_persistent_allow,
                 approve_all_buttons=approve_all_buttons,
+                allow_positional_fallback=approve_all_buttons and (2 <= len(group_buttons) <= 4),
                 extra_always_allow=extra_always_allow,
                 extra_conversation_allow=extra_conversation_allow,
                 extra_allow=extra_allow,
@@ -685,7 +693,7 @@ def parse_sidebar_conversations(tree_markdown: str) -> list[tuple[int, str, str]
     """Return (row_index, chat_id, label) entries for pressable sidebar conversation rows."""
     rows: list[tuple[int, str, str]] = []
     for line in tree_markdown.splitlines():
-        if "press" not in line or "disabled=true" in line:
+        if not AX_PRESS_ACTION_RE.search(line) or "disabled=true" in line:
             continue
         match = AX_SIDEBAR_CONV_RE.match(line)
         if match:
@@ -858,9 +866,28 @@ class MacGeminiApprover:
         }
 
     def _local_label_kwargs(self) -> dict[str, Any]:
-        kwargs = self._extra_label_kwargs()
-        kwargs.pop("skip_questions", None)
-        return kwargs
+        return self._extra_label_kwargs()
+
+    def _build_window_query(self, *, include_local: bool, include_sidebar: bool = True) -> str:
+        if self.config.approve_all_buttons or self.config.prefer_persistent_allow:
+            base = f"{ALL_BUTTONS_QUERY}|on your|在你|在您|在本机上" if include_local else ALL_BUTTONS_QUERY
+        elif include_local:
+            base = LOCAL_CARD_QUERY
+        elif include_sidebar:
+            base = COMBINED_QUERY
+        else:
+            base = APPROVAL_QUERY
+        extras = (
+            *self.config.extra_always_allow,
+            *self.config.extra_conversation_allow,
+            *self.config.extra_allow,
+            *self.config.extra_allow_once,
+            *self.config.extra_deny,
+        )
+        extra_terms = list(
+            dict.fromkeys(cleaned for raw in extras if (cleaned := raw.replace("|", " ").strip()))
+        )
+        return f"{base}|{'|'.join(extra_terms)}" if extra_terms else base
 
     def _use_local_mode(self, target_chat_id: str | None) -> bool:
         return (
@@ -962,12 +989,10 @@ class MacGeminiApprover:
         if self.config.verify_dismissal:
             if self.config.verify_delay_seconds > 0:
                 self._sleep(self.config.verify_delay_seconds)
-            if require_local or chat_id is not None:
-                verify_query = LOCAL_CARD_QUERY
-            elif self.config.approve_all_buttons or self.config.prefer_persistent_allow:
-                verify_query = ALL_BUTTONS_QUERY
-            else:
-                verify_query = APPROVAL_QUERY
+            verify_query = self._build_window_query(
+                include_local=require_local,
+                include_sidebar=chat_id is not None,
+            )
             v_snap, v_tree, v_truncated = self._query_window(pid, wid, verify_query)
             if v_snap is None or v_tree is None or v_truncated:
                 action.verified_dismissed = False
@@ -1025,12 +1050,7 @@ class MacGeminiApprover:
                 return result
 
             use_local = self._use_local_mode(target_chat_id)
-            if use_local:
-                query = LOCAL_CARD_QUERY
-            elif self.config.approve_all_buttons or self.config.prefer_persistent_allow:
-                query = ALL_BUTTONS_QUERY
-            else:
-                query = COMBINED_QUERY
+            query = self._build_window_query(include_local=use_local)
 
             for win in windows:
                 if not isinstance(win, dict) or win.get("layer") != 0:
@@ -1169,9 +1189,10 @@ class MacGeminiApprover:
     ) -> int:
         """Continuously poll Gemini.app windows and approve matching cards.
 
-        When scans repeatedly fail with ``tree_truncated`` or ``window_state_unavailable``,
-        adaptively backs off the sleep interval (up to ``max_backoff_seconds``) so a busy
-        ``Gemini.app`` is not pegged at 100% CPU, resetting immediately on any clean scan.
+        When scans repeatedly fail with ``tree_truncated``, ``window_state_unavailable``,
+        or ``ax_unavailable_or_no_windows``, adaptively backs off the sleep interval
+        (up to ``max_backoff_seconds``) so a busy ``Gemini.app`` is not pegged at 100% CPU,
+        resetting immediately on any clean scan.
         """
         poll_interval = max(0.2, float(interval))
         backoff_cap = max(poll_interval, float(max_backoff_seconds))
@@ -1190,11 +1211,12 @@ class MacGeminiApprover:
                 if max_iterations is not None and iterations >= max_iterations:
                     break
                 is_stall = not result.actions and any(
-                    r in {"tree_truncated", "window_state_unavailable"} for r in result.skipped_reasons
+                    r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
+                    for r in result.skipped_reasons
                 )
                 if is_stall:
                     consecutive_stalls += 1
-                    sleep_for = min(backoff_cap, poll_interval * (2 ** min(consecutive_stalls, 5)))
+                    sleep_for = min(backoff_cap, poll_interval * (2 ** min(consecutive_stalls, 10)))
                 else:
                     consecutive_stalls = 0
                     sleep_for = poll_interval

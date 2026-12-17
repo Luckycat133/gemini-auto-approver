@@ -361,10 +361,9 @@ class NativeAXRuntime:
         finally:
             self._release(app_ref)
 
-        win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
-        lines: list[str] = [f'- [0] AXWindow "{win_title}"']
         retained_elements: dict[int, int] = {}
         queue: deque[tuple[int, tuple[str, ...], str]] = deque([(root, (), "")])
+        lines: list[str] = []
         visited = 0
         row_idx = 0
         truncated = False
@@ -408,6 +407,8 @@ class NativeAXRuntime:
                     queue.append((child, groups, parent_role))
 
         try:
+            win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
+            lines.append(f'- [0] AXWindow "{win_title}"')
             while queue and visited < max_elements and time.monotonic() < deadline:
                 cur, groups, parent_role = queue.popleft()
                 visited += 1
@@ -524,6 +525,11 @@ class NativeAXRuntime:
                 finally:
                     if not keep_cur:
                         self._release(cur)
+        except BaseException:
+            for elem in retained_elements.values():
+                self._release(elem)
+            retained_elements.clear()
+            raise
         finally:
             truncated = bool(queue)
             while queue:

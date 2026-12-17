@@ -278,3 +278,27 @@ def test_native_ax_sanitizes_line_breaks_and_emits_traditional_chinese_delete_gr
     assert 'AXStaticText = "Run on your machine"' in tree
     # Every emitted line is properly structured (no broken continuation lines)
     assert all(line.lstrip().startswith("- ") for line in tree.splitlines())
+
+
+def test_get_window_state_releases_retained_elements_on_base_exception():
+    import pytest
+
+    runtime, released, _pressed = _mock_runtime()
+    orig_ax_str = runtime._ax_str
+
+    def failing_ax_str(elem, attr):
+        # Node 2 is a pressable sidebar button retained in retained_elements;
+        # raise when visiting node 5 so both retained_elements (2) and queued (6) must be released.
+        if elem == 5 and attr == "AXRole":
+            raise RuntimeError("simulated traversal failure")
+        return orig_ax_str(elem, attr)
+
+    runtime._ax_str = failing_ax_str
+    with pytest.raises(RuntimeError, match="simulated traversal failure"):
+        runtime.get_window_state(pid=1, window_id=0, query="")
+
+    # Node 2 was in retained_elements, node 5 was cur, node 6 was still queued: all must be released.
+    assert 2 in released
+    assert 5 in released
+    assert 6 in released
+    assert len(runtime._snapshots) == 0

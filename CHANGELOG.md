@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-17
+
+### Fixed
+- **CLI warning throttling (`cli.py`)**: Track warning timestamps per reason (`last_warn_ts_by_reason`) without resetting on intermittent clean scans, suppressing duplicate reasons for 300s even across clean scans and alternating `window_state_unavailable` flaps.
+- **Query construction & sidebar verification (`approver.py`)**:
+  - Extract a single `_build_window_query(include_local=..., include_sidebar=...)` helper used by both scan and dismissal verification, starting from `ALL_BUTTONS_QUERY` whenever `approve_all_buttons` or `prefer_persistent_allow` is enabled (appending local context terms when `include_local=True`) and appending configured `extra_*` labels when non-empty.
+  - Fix sidebar dismissal verification where a non-`None` `chat_id` forced `LOCAL_CARD_QUERY` even when `require_local=False` and `approve_all_buttons=True`.
+- **Local-mode question guard & press action matching (`approver.py`)**:
+  - Add `skip_questions: bool = True` to `find_local_approval_button()`, forward `skip_questions` from `_local_label_kwargs()`, skip question groups, and guard positional fallback with `2 <= len(group_buttons) <= 4`.
+  - Match pressable buttons and sidebar rows via `actions=` attribute regex (`\bactions=(?:\[[^\]]*\bpress\b|press\b)`) instead of raw `"press" in line` substring matching.
+- **Adaptive stall backoff (`approver.py`)**: Raise backoff exponent cap from `2**5` to `2**10` so `interval=1.0` reaches `max_backoff_seconds=90.0`, and include `ax_unavailable_or_no_windows` in stall detection.
+- **Native AX resource cleanup (`macos_ax.py`)**: Release `retained_elements` in `get_window_state()` on `except BaseException:` before re-raising so CoreFoundation references never leak on traversal errors.
+
 ## [0.1.6] - 2026-12-17
 
 ### Fixed
