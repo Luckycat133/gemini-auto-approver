@@ -82,7 +82,9 @@ def test_watch_native_default_and_preference_override(monkeypatch):
     monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
     for flags, prefer in [([], True), (["--no-prefer-conversation-allow"], False)]:
         args = cli.build_parser().parse_args(["watch", *flags])
-        assert args.backend == "native" and cli._config_from_args(args).prefer_conversation_allow is prefer
+        assert args.backend is None
+        assert cli._resolve_backend(args) == "native"
+        assert cli._config_from_args(args).prefer_conversation_allow is prefer
 
 
 @pytest.mark.parametrize("flags", [["--app", "Safari"], ["--bundle-id", "other.app"]])
@@ -208,3 +210,29 @@ def test_allow_all_buttons_never_whitelists_model_selector_or_chrome(driver):
     # Re-read snapshot since rejected click clears tokens, then verify valid approval button works
     assert client.get_window_state(**QUERY)
     assert client.click("snap:15") == {"ok": True}
+
+
+def test_extra_deny_blocks_approval_labels_when_allow_all_buttons_is_false(driver):
+    calls, _ = driver
+    client = CuaDriverBackend(
+        allow_all_buttons=False,
+        extra_deny_labels=frozenset({"在此对话中允许"}),
+    )
+    client.list_windows("Gemini")
+    assert client.get_window_state(**QUERY)
+    assert client.click("snap:21") is None
+    assert all(tool != "click" for tool, _ in calls)
+    # Non-denied approval button still works after refreshing snapshot
+    assert client.get_window_state(**QUERY)
+    assert client.click("snap:22") == {"ok": True}
+
+
+def test_status_is_ready_when_truncated_has_valid_snapshot_and_tree(driver):
+    _, responses = driver
+    responses["get_window_state"]["truncated"] = True
+    status = CuaDriverBackend().status()
+    assert status["ready"] is True
+
+    responses["get_window_state"]["tree_markdown"] = "   "
+    status_empty = CuaDriverBackend().status()
+    assert status_empty["ready"] is False

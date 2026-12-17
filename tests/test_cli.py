@@ -89,3 +89,154 @@ def test_cli_doctor_trusted_and_untrusted(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "NOT READY" in out
     assert "System Settings" in out
+
+
+def test_cli_flags_override_config_backend_and_app_and_apply_to_doctor(tmp_path, monkeypatch, capsys):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "backend": "cua-driver",
+                "app_name": "Gemini Canary",
+                "bundle_id": "com.google.GeminiCanary",
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_status(app_name="Gemini", bundle_id=None):
+        seen.append((app_name, bundle_id))
+        return {
+            "platform": "darwin",
+            "macos": True,
+            "runtime_loaded": True,
+            "accessibility_trusted": True,
+            "app_name": app_name,
+            "bundle_id": bundle_id,
+            "app_pids": [1],
+            "window_count": 1,
+            "ready": True,
+        }
+
+    monkeypatch.setattr(cli, "check_accessibility_status", fake_status)
+
+    # Explicit --backend=native overrides config's backend=cua-driver, while doctor uses config's app_name/bundle_id.
+    assert cli.main(["doctor", "--config", str(cfg_file), "--backend=native", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["app_name"] == "Gemini Canary"
+    assert data["bundle_id"] == "com.google.GeminiCanary"
+    assert seen[-1] == ("Gemini Canary", "com.google.GeminiCanary")
+
+    # Explicit --app Gemini overrides config's app_name="Gemini Canary".
+    assert cli.main(["doctor", "--config", str(cfg_file), "--backend", "native", "--app", "Gemini", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["app_name"] == "Gemini"
+    assert seen[-1] == ("Gemini", "com.google.GeminiCanary")
+
+
+def test_cli_config_load_errors_use_parser_error(tmp_path, capsys):
+    import pytest
+
+    missing = tmp_path / "missing.json"
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["once", "--config", str(missing)])
+    assert "Failed to load config file" in capsys.readouterr().err
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["once", "--config", str(bad_json)])
+    assert "Failed to load config file" in capsys.readouterr().err
+
+    non_obj = tmp_path / "list.json"
+    non_obj.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["once", "--config", str(non_obj)])
+    assert "Failed to load config file" in capsys.readouterr().err
+
+
+def test_cli_tuning_keys_and_interval_guard_and_clamping(tmp_path, monkeypatch, capsys):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "interval": None,
+                "timeout_ms": 12345,
+                "max_elements": 777,
+                "max_sidebar_candidates": 5,
+                "switch_delay_seconds": 0.25,
+                "verify_delay_seconds": 0.5,
+            }
+        ),
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+
+    def fake_watch(self, *, interval, dry_run, target_chat_id, on_scan, **_kwargs):
+        captured["interval"] = interval
+        captured["config"] = self.config
+        return 0
+
+    monkeypatch.setattr(cli.MacGeminiApprover, "watch", fake_watch)
+    backend = MockAXBackend(_make_state(title="Scheduled"))
+    assert cli.main(["watch", "--config", str(cfg_file)], backend=backend) == 0
+    out = capsys.readouterr().out
+    assert captured["interval"] == 3.0
+    assert "interval=3.0s" in out
+    cfg = captured["config"]
+    assert cfg.timeout_ms == 12345
+    assert cfg.max_elements == 777
+    assert cfg.max_sidebar_candidates == 5
+    assert cfg.switch_delay_seconds == 0.25
+    assert cfg.verify_delay_seconds == 0.5
+
+    # Clamps tiny interval >= 0.2 BEFORE printing banner.
+    cfg_file.write_text(json.dumps({"interval": 0.05}), encoding="utf-8")
+    assert cli.main(["watch", "--config", str(cfg_file)], backend=backend) == 0
+    out = capsys.readouterr().out
+    assert captured["interval"] == 0.2
+    assert "interval=0.2s" in out
+
+    # Invalid string interval falls back to 3.0 safely.
+    cfg_file.write_text(json.dumps({"interval": "fast"}), encoding="utf-8")
+    assert cli.main(["watch", "--config", str(cfg_file)], backend=backend) == 0
+    assert captured["interval"] == 3.0
+
+
+def test_cli_watch_resets_warning_dedupe_after_clean_scan_and_prefixes_timestamps(monkeypatch, capsys):
+    import re
+
+    from gemini_auto_approver.approver import ApprovalAction, ScanResult
+
+    ts_re = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ")
+
+    def fake_watch(self, *, interval, dry_run, target_chat_id, on_scan, **_kwargs):
+        # 1. Truncated warning -> emitted
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
+        # 2. Immediate duplicate warning -> suppressed
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
+        # 3. Clean scan -> resets last_warn_key
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=[]))
+        # 4. Same warning after clean scan -> emitted again
+        on_scan(ScanResult(windows_scanned=1, skipped_reasons=["tree_truncated"]))
+        # 5. Approval action -> emitted with timestamp
+        on_scan(
+            ScanResult(
+                windows_scanned=1,
+                actions=[ApprovalAction(pid=1, window_id=2, element_token="s1:21", button_label="允许", clicked=True)],
+            )
+        )
+        return 1
+
+    monkeypatch.setattr(cli.MacGeminiApprover, "watch", fake_watch)
+    backend = MockAXBackend(_make_state(title="Scheduled"))
+    assert cli.main(["watch", "--interval", "1.0"], backend=backend) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert ts_re.match(lines[0]) and "watching Gemini" in lines[0]
+    warn_lines = [line for line in lines if "WARNING: scan skipped (tree_truncated)" in line]
+    assert len(warn_lines) == 2
+    assert all(ts_re.match(line) for line in warn_lines)
+    action_header = [line for line in lines if "Scanned 1 window(s): 1 matched, 1 approved" in line]
+    assert len(action_header) == 1
+    assert ts_re.match(action_header[0])

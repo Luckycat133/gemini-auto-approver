@@ -203,3 +203,78 @@ def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
     assert "在此对话中允许" in result["tree_markdown"]
     assert "c_2000" in result["tree_markdown"]
     assert "c_2099" not in result["tree_markdown"]
+
+
+def test_find_app_pids_with_explicit_bundle_id_does_not_fallback_to_pgrep(monkeypatch):
+    runtime, _released, _pressed = _mock_runtime()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[0] == "/usr/bin/lsappinfo":
+            return subprocess.CompletedProcess(cmd, 1, stdout=b"")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"9876\n")
+
+    monkeypatch.setattr(macos_ax.subprocess, "run", fake_run)
+    assert runtime._find_app_pids("Gemini", bundle_id="com.google.GeminiMacOS") == []
+    assert [cmd[0] for cmd in calls] == ["/usr/bin/lsappinfo"]
+
+
+def test_list_apps_preserves_none_when_frontmost_unreadable(monkeypatch):
+    runtime, _released, _pressed = _mock_runtime()
+    monkeypatch.setattr(runtime, "_find_app_pids", lambda _app, bundle_id=None: [42])
+    runtime._ax_bool = lambda _elem, _attr: None
+    result = runtime.list_apps("Gemini", bundle_id="com.google.GeminiMacOS")
+    assert result == {
+        "apps": [{"pid": 42, "name": "Gemini", "bundle_id": "com.google.GeminiMacOS", "active": None}]
+    }
+
+
+def test_native_ax_sanitizes_line_breaks_and_emits_traditional_chinese_delete_group():
+    nodes: dict[int, dict[str, str]] = {
+        1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Multi\r\nLine Title"},
+        2: {"AXRole": "AXGroup", "AXDescription": "確認刪除此\n任務嗎？"},
+        3: {"AXRole": "AXButton", "AXTitle": "Allow\r\nOnce"},
+        4: {"AXRole": "AXButton", "AXDescription": "Cancel\nNow"},
+        5: {"AXRole": "AXRadioButton", "AXTitle": "Option\rA"},
+        6: {"AXRole": "AXStaticText", "AXValue": "Run on\r\nyour machine"},
+    }
+    arrays: dict[int, list[int]] = {200: [1], 1001: [2], 1002: [3, 4, 5, 6]}
+
+    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
+    runtime._cf_arr_tid = 1
+    runtime._lock = threading.Lock()
+    runtime._snapshots = collections.OrderedDict()
+    runtime._asvc = SimpleNamespace(
+        AXUIElementCreateApplication=lambda _pid: 100,
+        AXUIElementPerformAction=lambda _elem, _action: 0,
+    )
+    runtime._cf = SimpleNamespace(
+        CFGetTypeID=lambda _ref: 1,
+        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
+        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
+    )
+    runtime._ax_attr = lambda elem, attr: (
+        (200 if elem == 100 else None)
+        if attr == "AXWindows"
+        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
+    )
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    runtime._ax_bool = lambda *_: True
+    runtime._ax_supports_press = lambda *_: True
+    runtime._cfstr = lambda _text: 999
+    runtime._retain = lambda elem: elem
+    runtime._release = lambda _elem: None
+
+    result = runtime.get_window_state(pid=1, window_id=0, query="")
+    assert result is not None
+    tree = result["tree_markdown"]
+    assert "\r" not in tree
+    assert '- [0] AXWindow "Gemini - Multi Line Title"' in tree
+    assert "- [1] AXGroup (確認刪除此 任務嗎？)" in tree
+    assert 'AXButton "Allow Once"' in tree
+    assert "AXButton (Cancel Now)" in tree
+    assert "AXRadioButton (Option A)" in tree
+    assert 'AXStaticText = "Run on your machine"' in tree
+    # Every emitted line is properly structured (no broken continuation lines)
+    assert all(line.lstrip().startswith("- ") for line in tree.splitlines())

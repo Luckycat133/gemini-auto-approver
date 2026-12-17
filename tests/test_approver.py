@@ -314,3 +314,148 @@ def test_truncated_active_chat_still_switches_to_untruncated_sidebar_chat():
     assert res.approved_count == 1
     assert res.actions[0].chat_id == "c_scheduled"
     assert "tree_truncated" in res.skipped_reasons
+
+
+@pytest.mark.parametrize("bad_active", [None, 0, "false", ""])
+def test_is_frontmost_fails_closed_when_active_is_not_bool(bad_active: Any):
+    state = _make_state(title="Other", active=bad_active)
+    backend = MockAXBackend(state)
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0, verify_delay_seconds=0),
+        backend=backend,
+        sleep_fn=lambda _s: None,
+    )
+    assert approver._is_frontmost(1) is True
+    res = approver.scan_and_approve_once()
+    assert backend.clicks == []
+    assert "app_frontmost_skip_sidebar_switch" in res.skipped_reasons
+
+
+def test_restore_tab_and_multi_candidate_refresh_work_when_truncated():
+    class MultiCandidateBackend:
+        def __init__(self) -> None:
+            self.active_chat = "c_other"
+            self.clicks: list[int] = []
+            self.snapshots = 0
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": False}]}
+
+        def get_window_state(self, *, pid: int, window_id: int, query: str, max_elements: int, timeout_ms: int):
+            self.snapshots += 1
+            title = {"c_other": "Other", "c_first": "First", "c_second": "Second"}[self.active_chat]
+            tree = (
+                f'- [0] AXWindow "Gemini - {title}"\n'
+                '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+                '  - [11] AXButton (“First”，需要注意) [id=sidebar.conversation.c_first actions=[press]]\n'
+                '  - [12] AXButton (“Second”，需要注意) [id=sidebar.conversation.c_second actions=[press]]\n'
+            )
+            if self.active_chat == "c_second" and 21 not in self.clicks:
+                tree += (
+                    "  - AXGroup (要运行命令吗？)\n"
+                    '    - AXStaticText = "Allow Gemini to run command on your machine?"\n'
+                    "    - [20] AXButton (取消) [actions=[press]]\n"
+                    "    - [21] AXButton (允许) [actions=[press]]\n"
+                )
+            # Active chat "Other" and candidate "First" are truncated; "Second" is untruncated.
+            # Refresh for c_second (while on c_first) and restore query (if truncated) must still work.
+            truncated = self.active_chat in {"c_other", "c_first"} or query == "Other"
+            return {"snapshot_id": f"s{self.snapshots}", "truncated": truncated, "tree_markdown": tree}
+
+        def click(self, element_token: str):
+            row = int(element_token.rsplit(":", 1)[-1])
+            self.clicks.append(row)
+            if row == 10:
+                self.active_chat = "c_other"
+            elif row == 11:
+                self.active_chat = "c_first"
+            elif row == 12:
+                self.active_chat = "c_second"
+            return {"ok": True}
+
+    backend = MultiCandidateBackend()
+    approver = MacGeminiApprover(
+        ApproverConfig(restore_tab=True, switch_delay_seconds=0, verify_delay_seconds=0),
+        backend=backend,
+        sleep_fn=lambda _s: None,
+    )
+    res = approver.scan_and_approve_once()
+    # Switched to c_first (11, truncated -> skipped approval), refreshed & switched to c_second (12),
+    # approved (21), and restored c_other (10) even though restore query returned truncated=True.
+    assert backend.clicks == [11, 12, 21, 10]
+    assert backend.active_chat == "c_other"
+    assert res.approved_count == 1
+    assert res.actions[0].chat_id == "c_second"
+
+
+def test_skip_sidebar_reasons_only_appended_when_candidates_exist():
+    no_candidate_tree = (
+        '- [0] AXWindow "Gemini - Other"\n'
+        '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+    )
+
+    class IdleBackend(MockAXBackend):
+        def get_window_state(self, **kwargs):
+            self.snapshots += 1
+            return {"snapshot_id": f"s{self.snapshots}", "truncated": False, "tree_markdown": no_candidate_tree}
+
+    for dry_run, active in [(True, False), (False, True)]:
+        backend = IdleBackend(_make_state(active=active))
+        approver = MacGeminiApprover(
+            ApproverConfig(dry_run=dry_run, switch_delay_seconds=0, verify_delay_seconds=0),
+            backend=backend,
+            sleep_fn=lambda _s: None,
+        )
+        res = approver.scan_and_approve_once()
+        assert "dry_run_skip_sidebar_switch" not in res.skipped_reasons
+        assert "app_frontmost_skip_sidebar_switch" not in res.skipped_reasons
+
+    # When a matching sidebar candidate exists, the appropriate skip reason is recorded.
+    dry_backend = MockAXBackend(_make_state(title="Other", active=False))
+    dry_res = MacGeminiApprover(ApproverConfig(dry_run=True), backend=dry_backend).scan_and_approve_once()
+    assert "dry_run_skip_sidebar_switch" in dry_res.skipped_reasons
+
+    front_backend = MockAXBackend(_make_state(title="Other", active=True))
+    front_res = MacGeminiApprover(ApproverConfig(), backend=front_backend).scan_and_approve_once()
+    assert "app_frontmost_skip_sidebar_switch" in front_res.skipped_reasons
+
+
+def test_find_local_approval_button_forwards_extra_and_mode_options():
+    tree = (
+        '- [0] AXWindow "Gemini - Scheduled"\n'
+        '  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n'
+        "  - AXGroup (要运行命令吗？)\n"
+        '    - AXStaticText = "在您的电脑上运行"\n'
+        "    - [20] AXButton (取消) [actions=[press]]\n"
+        "    - [21] AXButton (允许一次) [actions=[press]]\n"
+        "    - [22] AXButton (在此对话中允许) [actions=[press]]\n"
+    )
+    assert find_local_approval_button(tree, "s1", prefer_persistent_allow=True) == ("s1:22", "在此对话中允许")
+    assert find_local_approval_button(
+        tree, "s1", prefer_persistent_allow=True, ignore_labels=frozenset({"在此对话中允许"})
+    ) == ("s1:21", "允许一次")
+
+    custom_tree = (
+        '- [0] AXWindow "Gemini - Scheduled"\n'
+        '  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n'
+        "  - AXGroup (Run Script?)\n"
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"\n'
+        "    - [20] AXButton (NoWay) [actions=[press]]\n"
+        "    - [21] AXButton (GoNow) [actions=[press]]\n"
+    )
+    assert find_local_approval_button(custom_tree, "s2") is None
+    assert find_local_approval_button(
+        custom_tree,
+        "s2",
+        extra_deny=frozenset({"noway"}),
+        extra_allow=frozenset({"gonow"}),
+    ) == ("s2:21", "gonow")
+    assert find_local_approval_button(
+        custom_tree,
+        "s2",
+        extra_deny=frozenset({"noway"}),
+        approve_all_buttons=True,
+    ) == ("s2:21", "gonow")

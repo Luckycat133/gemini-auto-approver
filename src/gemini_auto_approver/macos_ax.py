@@ -45,6 +45,11 @@ _SKIP_DESCEND_ROLES = frozenset(
 )
 _QUESTION_WIDGET_ROLES = frozenset({"AXRadioButton", "AXCheckBox", "AXTextField"})
 _LSAPPINFO_PID_RE = re.compile(r'"?pid"?\s*=\s*(\d+)', re.IGNORECASE)
+_LINE_BREAK_RE = re.compile(r"[\r\n]+")
+
+
+def _sanitize_single_line(text: str) -> str:
+    return _LINE_BREAK_RE.sub(" ", text).strip()
 
 
 class _CGSize(ctypes.Structure):
@@ -240,9 +245,7 @@ class NativeAXRuntime:
 
     def _find_app_pids(self, app_name: str, bundle_id: str | None = None) -> list[int]:
         if bundle_id:
-            pids = self._find_pids_by_bundle_id(bundle_id)
-            if pids:
-                return pids
+            return self._find_pids_by_bundle_id(bundle_id)
         try:
             proc = subprocess.run(
                 ["/usr/bin/pgrep", "-x", app_name],
@@ -320,7 +323,7 @@ class NativeAXRuntime:
                 continue
             try:
                 frontmost = self._ax_bool(app_ref, "AXFrontmost")
-                apps.append({"pid": pid, "name": app_name, "bundle_id": bundle_id, "active": bool(frontmost)})
+                apps.append({"pid": pid, "name": app_name, "bundle_id": bundle_id, "active": frontmost})
             finally:
                 self._release(app_ref)
         return {"apps": apps}
@@ -358,7 +361,7 @@ class NativeAXRuntime:
         finally:
             self._release(app_ref)
 
-        win_title = self._ax_str(root, "AXTitle").replace('"', "'").strip()
+        win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
         lines: list[str] = [f'- [0] AXWindow "{win_title}"']
         retained_elements: dict[int, int] = {}
         queue: deque[tuple[int, tuple[str, ...], str]] = deque([(root, (), "")])
@@ -412,11 +415,11 @@ class NativeAXRuntime:
                 try:
                     role = self._ax_str(cur, "AXRole")
                     if role == "AXButton":
-                        title = self._ax_str(cur, "AXTitle").strip()
-                        desc = self._ax_str(cur, "AXDescription").strip()
-                        ident = self._ax_str(cur, "AXIdentifier").strip()
+                        title = _sanitize_single_line(self._ax_str(cur, "AXTitle"))
+                        desc = _sanitize_single_line(self._ax_str(cur, "AXDescription"))
+                        ident = _sanitize_single_line(self._ax_str(cur, "AXIdentifier"))
                         if not title and not desc:
-                            desc = self._ax_child_static_text(cur)
+                            desc = _sanitize_single_line(self._ax_child_static_text(cur))
                         label = title or desc
                         haystack = f"{role} {label} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
@@ -442,29 +445,33 @@ class NativeAXRuntime:
                                 retained_elements[row_idx] = cur
                                 keep_cur = True
                     elif role in _QUESTION_WIDGET_ROLES:
-                        label = (self._ax_str(cur, "AXTitle") or self._ax_str(cur, "AXDescription")).strip()
+                        label = _sanitize_single_line(
+                            self._ax_str(cur, "AXTitle") or self._ax_str(cur, "AXDescription")
+                        )
                         safe_label = label.replace("(", "[").replace(")", "]")
                         haystack = f"{role} {label}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
                             row_idx += 1
                             append_context(groups, f"- [{row_idx}] {role} ({safe_label})")
                     elif role == "AXGroup":
-                        group_label = (self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")).strip()
+                        group_label = _sanitize_single_line(
+                            self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")
+                        )
                         lowered = group_label.casefold()
                         safe_group = group_label.replace("(", "[").replace(")", "]")
-                        if group_label and ("删除" in group_label or "delete" in lowered):
+                        if group_label and ("删除" in group_label or "刪除" in group_label or "delete" in lowered):
                             row_idx += 1
                             append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
                         if group_label:
                             groups = (*groups, safe_group)
                     elif role == "AXStaticText":
-                        text = (
+                        text = _sanitize_single_line(
                             self._ax_str(cur, "AXValue")
                             or self._ax_str(cur, "AXTitle")
                             or self._ax_str(cur, "AXDescription")
-                        ).strip()
+                        )
                         if text and (not query_terms or any(term in text.casefold() for term in query_terms)):
-                            safe_text = text.replace('"', "'").replace("\n", " ")
+                            safe_text = text.replace('"', "'")
                             append_context(groups, f'- AXStaticText = "{safe_text}"')
 
                     if role in _SKIP_DESCEND_ROLES:

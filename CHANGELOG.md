@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-17
+
+### Fixed
+- **Native macOS AX (`macos_ax.py`)**:
+  - Sanitize `\r` and `\n` to single spaces across all emitted AX window titles, button titles/descriptions, question widget labels, group labels, and static text so multi-line AX text cannot break line-based parsing.
+  - Preserve `None` for unreadable `AXFrontmost` instead of coercing to `False`, ensuring unreadable foreground state fails closed.
+  - Detect Traditional Chinese `"刪除"` alongside `"删除"` and `"delete"` when emitting delete-labeled `AXGroup` rows.
+  - Do not fall back to `pgrep -x <app_name>` when an explicit `bundle_id` is supplied and no matching PID is running.
+- **Approver (`approver.py`)**:
+  - Fail closed in `_is_frontmost()` whenever `app.get("active")` is not a `bool`.
+  - Allow sidebar row lookup on `truncated=True` snapshots during `_restore_sidebar_tab()` and multi-candidate (`idx > 0`) sidebar refreshes while still rejecting approval clicks on truncated views.
+  - Compute matching sidebar candidates before checking dry-run/frontmost skips so `dry_run_skip_sidebar_switch` and `app_frontmost_skip_sidebar_switch` are only recorded when candidates exist.
+  - Forward `extra_*`, `ignore_labels`, `prefer_persistent_allow`, and `approve_all_buttons` through `find_local_approval_button()` and local-mode scan/verification calls.
+- **`cua-driver` backend (`cua_driver.py`)**:
+  - Subtract `self._deny_labels` from `self._allowed_labels` even when `allow_all_buttons=False` so `extra_deny` / `ignore_labels` always block clicks.
+  - Treat valid `snapshot_id` with non-empty `tree_markdown` as ready in `status()` even when `truncated=True`.
+- **CLI (`cli.py`)**:
+  - Use `default=None` for `--backend` and `--app` so explicit CLI flags always override `config.json`, and apply `app_name`/`bundle_id` from `config.json` in `doctor`.
+  - Handle config file `OSError`/`ValueError` cleanly via `parser.error(...)`, validate and clamp `interval >= 0.2` before printing the watch banner, and read tuning keys (`timeout_ms`, `max_elements`, `max_sidebar_candidates`, `switch_delay_seconds`, `verify_delay_seconds`) from `config.json`.
+  - Reset warning deduplication (`last_warn_key`) after clean scans and prefix `watch` log lines with local ISO timestamps (`YYYY-MM-DD HH:MM:SS`).
+
 ## [0.1.4] - 2026-12-16
 
 ### Fixed

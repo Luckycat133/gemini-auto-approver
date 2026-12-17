@@ -49,8 +49,8 @@ class CuaDriverBackend:
         self._windows: set[tuple[int, int]] = set()
         self._tokens: dict[str, tuple[int, int]] = {}
         self._allow_all_buttons = allow_all_buttons
-        self._allowed_labels = _APPROVAL_LABELS | extra_allowed_labels
         self._deny_labels = DENY_LABELS | SKIP_LABELS | extra_deny_labels
+        self._allowed_labels = (_APPROVAL_LABELS | extra_allowed_labels) - self._deny_labels
 
     def _call(self, tool: str, *, timeout: float = 10, **args: Any) -> dict[str, Any] | None:
         if not self._binary:
@@ -154,7 +154,11 @@ class CuaDriverBackend:
         if self._allow_all_buttons:
             rows = {row for row, label in parse_ax_buttons(tree) if label not in self._deny_labels}
         else:
-            rows = {row for row, label in parse_ax_buttons(tree) if label in self._allowed_labels}
+            rows = {
+                row
+                for row, label in parse_ax_buttons(tree)
+                if label in self._allowed_labels and label not in self._deny_labels
+            }
         rows.update(row for row, _, _ in parse_sidebar_conversations(tree))
         self._tokens = {f"{snap}:{row}": (pid, window_id) for row in rows}
         return state
@@ -173,7 +177,12 @@ class CuaDriverBackend:
         ready = False
         for pid, wid in sorted(self._windows):
             state = self.get_window_state(pid=pid, window_id=wid, query="AXWindow", max_elements=2000, timeout_ms=8000)
-            if state and not state["truncated"] and state["tree_markdown"].strip():
+            if (
+                state
+                and isinstance(state.get("snapshot_id"), str)
+                and state["snapshot_id"].strip()
+                and state["tree_markdown"].strip()
+            ):
                 ready = True
                 break
         self._tokens.clear()

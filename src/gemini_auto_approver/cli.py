@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 from collections.abc import Sequence
@@ -23,6 +24,66 @@ def _str_tuple(raw: Any) -> tuple[str, ...]:
     if not isinstance(raw, list):
         return ()
     return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> float:
+    if raw is None or isinstance(raw, bool):
+        val = default
+    else:
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            val = default
+        if not math.isfinite(val):
+            val = default
+    if minimum is not None:
+        val = max(minimum, val)
+    return val
+
+
+def _parse_int(raw: Any, default: int, *, minimum: int | None = None) -> int:
+    if raw is None or isinstance(raw, bool):
+        val = default
+    else:
+        try:
+            if isinstance(raw, float) and not math.isfinite(raw):
+                val = default
+            else:
+                val = int(raw)
+        except (TypeError, ValueError):
+            val = default
+    if minimum is not None:
+        val = max(minimum, val)
+    return val
+
+
+def _timestamp() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _resolve_backend(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> str:
+    cfg = file_cfg or {}
+    if args.backend is not None:
+        return str(args.backend)
+    cfg_backend = cfg.get("backend")
+    if cfg_backend in {"native", "cua-driver", "auto"}:
+        return str(cfg_backend)
+    return "native"
+
+
+def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> tuple[str, str | None]:
+    cfg = file_cfg or {}
+    if args.app is not None:
+        app_name = str(args.app)
+    else:
+        raw_app = cfg.get("app_name")
+        app_name = str(raw_app).strip() if isinstance(raw_app, str) and raw_app.strip() else APP_NAME
+    if args.bundle_id is not None:
+        bundle_id: str | None = args.bundle_id
+    else:
+        raw_bundle = cfg.get("bundle_id")
+        bundle_id = str(raw_bundle).strip() if isinstance(raw_bundle, str) and raw_bundle.strip() else None
+    return app_name, bundle_id
 
 
 def load_config_file(path: Path | None) -> dict[str, Any]:
@@ -51,10 +112,10 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--backend",
         choices=("native", "cua-driver", "auto"),
-        default="native",
+        default=None,
         help="Use native Accessibility (default), cua-driver, or auto (native when trusted, else cua-driver).",
     )
-    parser.add_argument("--app", default=APP_NAME, help="Target macOS application name (default: Gemini).")
+    parser.add_argument("--app", default=None, help=f"Target macOS application name (default: {APP_NAME}).")
     parser.add_argument("--bundle-id", default=None, help="Optional macOS bundle identifier for process targeting.")
     parser.add_argument("--config", default=None, help=f"Optional JSON config file (e.g. {DEFAULT_CONFIG_PATH}).")
     parser.add_argument("--no-config", action="store_true", help="Ignore GEMINI_AUTO_APPROVER_CONFIG.")
@@ -201,14 +262,20 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
             return bool(cfg[key])
         return default
 
+    app_name, bundle_id = _resolve_target(args, cfg)
     config = ApproverConfig(
-        app_name=args.app if args.app != APP_NAME else str(cfg.get("app_name") or args.app),
-        bundle_id=args.bundle_id if args.bundle_id is not None else cfg.get("bundle_id"),
+        app_name=app_name,
+        bundle_id=bundle_id,
         dry_run=bool(args.dry_run or cfg.get("dry_run", False)),
         restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
         allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
         require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
         verify_dismissal=not bool(args.no_verify) and bool(cfg.get("verify_dismissal", True)),
+        switch_delay_seconds=_parse_float(cfg.get("switch_delay_seconds"), 0.8, minimum=0.0),
+        verify_delay_seconds=_parse_float(cfg.get("verify_delay_seconds"), 0.8, minimum=0.0),
+        timeout_ms=_parse_int(cfg.get("timeout_ms"), 20000, minimum=1),
+        max_elements=_parse_int(cfg.get("max_elements"), 2000, minimum=1),
+        max_sidebar_candidates=_parse_int(cfg.get("max_sidebar_candidates"), 3, minimum=0),
         prefer_persistent_allow=_bool(getattr(args, "prefer_persistent_allow", None), "prefer_persistent_allow", False),
         approve_all_buttons=_bool(getattr(args, "approve_all_buttons", None), "approve_all_buttons", False),
         skip_questions=_bool(getattr(args, "skip_questions", None), "skip_questions", True),
@@ -230,23 +297,23 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
     parser = build_parser()
     args = parser.parse_args(argv)
     config_path = _resolve_config_path(args)
-    file_cfg = load_config_file(config_path) if config_path is not None else {}
+    try:
+        file_cfg = load_config_file(config_path) if config_path is not None else {}
+    except (OSError, ValueError) as exc:
+        parser.error(f"Failed to load config file {config_path}: {exc}")
 
-    selected_backend = args.backend
-    if selected_backend == "native" and file_cfg.get("backend") in {"native", "cua-driver", "auto"}:
-        # Only override default when user didn't pass --backend explicitly.
-        if argv is None or "--backend" not in argv:
-            selected_backend = str(file_cfg["backend"])
+    selected_backend = _resolve_backend(args, file_cfg)
 
     if selected_backend == "auto":
         selected_backend = "native" if native_macos_ax_available() else "cua-driver"
 
+    target_app, target_bundle = _resolve_target(args, file_cfg)
     app_config = _config_from_args(args, file_cfg) if args.command in {"once", "watch"} else None
 
     driver = None
     if selected_backend == "cua-driver":
-        app_name = app_config.app_name if app_config else args.app
-        bundle_id = app_config.bundle_id if app_config else args.bundle_id
+        app_name = app_config.app_name if app_config else target_app
+        bundle_id = app_config.bundle_id if app_config else target_bundle
         if app_name != APP_NAME or bundle_id not in (None, BUNDLE_ID):
             parser.error(f"cua-driver only supports {APP_NAME}.app ({BUNDLE_ID})")
         if app_config is not None:
@@ -266,7 +333,11 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
             driver = CuaDriverBackend()
 
     if args.command == "doctor":
-        status = driver.status() if driver else check_accessibility_status(app_name=args.app, bundle_id=args.bundle_id)
+        status = (
+            driver.status()
+            if driver
+            else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
+        )
         if args.as_json:
             print(json.dumps(status, ensure_ascii=False, indent=2))
         else:
@@ -285,10 +356,11 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
         return 0
 
     if args.command == "watch":
-        interval = args.interval if args.interval is not None else float(file_cfg.get("interval", 3.0))
+        raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
+        interval = _parse_float(raw_interval, 3.0, minimum=0.2)
         if not args.as_json:
             print(
-                f"gemini-auto-approve v{__version__} watching {app_config.app_name} "
+                f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
                 f"(backend={selected_backend}, interval={interval:.1f}s, "
                 f"prefer_persistent={app_config.prefer_persistent_allow}, "
                 f"approve_all={app_config.approve_all_buttons})",
@@ -301,22 +373,25 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
             nonlocal last_warn_ts, last_warn_key
             if args.as_json:
                 print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
-            elif res.actions:
-                print(_format_scan_text(res, dry_run=app_config.dry_run), flush=True)
-            elif res.skipped_reasons:
-                warn_reasons = tuple(
-                    dict.fromkeys(
-                        r
-                        for r in res.skipped_reasons
-                        if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
-                    )
+                return
+            warn_reasons = tuple(
+                dict.fromkeys(
+                    r
+                    for r in res.skipped_reasons
+                    if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
                 )
+            )
+            if not warn_reasons:
+                last_warn_key = ()
+            if res.actions:
+                print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
+            elif warn_reasons:
                 now = time.monotonic()
-                if warn_reasons and (warn_reasons != last_warn_key or now - last_warn_ts >= 300.0):
+                if warn_reasons != last_warn_key or now - last_warn_ts >= 300.0:
                     last_warn_key = warn_reasons
                     last_warn_ts = now
                     print(
-                        f"WARNING: scan skipped ({', '.join(warn_reasons)}) "
+                        f"[{_timestamp()}] WARNING: scan skipped ({', '.join(warn_reasons)}) "
                         f"[backend={selected_backend}, windows={res.windows_scanned}]",
                         flush=True,
                     )

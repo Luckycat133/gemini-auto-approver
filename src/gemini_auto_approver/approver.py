@@ -609,7 +609,15 @@ def find_local_approval_button(
     *,
     allow_delete_group: bool = False,
     prefer_conversation_allow: bool | None = None,
+    prefer_persistent_allow: bool = False,
+    approve_all_buttons: bool = False,
     target_chat_id: str | None = None,
+    extra_always_allow: frozenset[str] = frozenset(),
+    extra_conversation_allow: frozenset[str] = frozenset(),
+    extra_allow: frozenset[str] = frozenset(),
+    extra_allow_once: frozenset[str] = frozenset(),
+    extra_deny: frozenset[str] = frozenset(),
+    ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
     """Bind local-machine text and approval buttons to the same named AXGroup.
 
@@ -642,7 +650,18 @@ def find_local_approval_button(
         group = "\n".join(chunks)
         if LOCAL_MACHINE_CARD_RE.search(group):
             choice = _select_button(
-                parse_ax_buttons(group), snapshot_id, prefer=prefer, verified_local=current is not None
+                parse_ax_buttons(group),
+                snapshot_id,
+                prefer=prefer,
+                verified_local=current is not None,
+                prefer_persistent=prefer_persistent_allow,
+                approve_all_buttons=approve_all_buttons,
+                extra_always_allow=extra_always_allow,
+                extra_conversation_allow=extra_conversation_allow,
+                extra_allow=extra_allow,
+                extra_allow_once=extra_allow_once,
+                extra_deny=extra_deny,
+                ignore_labels=ignore_labels,
             )
             if choice is not None:
                 if found is not None and choice != found:
@@ -804,7 +823,8 @@ class MacGeminiApprover:
             return True
         for app in apps:
             if isinstance(app, dict) and app.get("pid") == pid:
-                return bool(app.get("active"))
+                active = app.get("active")
+                return active if isinstance(active, bool) else True
         return True
 
     def _query_window(self, pid: int, wid: int, query: str) -> tuple[str | None, str | None, bool]:
@@ -836,6 +856,11 @@ class MacGeminiApprover:
             "extra_deny": _normalize_label_set(self.config.extra_deny),
             "ignore_labels": _normalize_label_set(self.config.ignore_labels),
         }
+
+    def _local_label_kwargs(self) -> dict[str, Any]:
+        kwargs = self._extra_label_kwargs()
+        kwargs.pop("skip_questions", None)
+        return kwargs
 
     def _use_local_mode(self, target_chat_id: str | None) -> bool:
         return (
@@ -873,8 +898,19 @@ class MacGeminiApprover:
                 allow_delete_group=self.config.allow_delete_group,
                 prefer_conversation_allow=prefer,
                 target_chat_id=target_chat_id,
+                **self._local_label_kwargs(),
             )
-            if found is None and find_approval_button(tree, snap, allow_delete_group=True) is not None:
+            if (
+                found is None
+                and find_approval_button(
+                    tree,
+                    snap,
+                    allow_delete_group=True,
+                    prefer_conversation_allow=prefer,
+                    **self._extra_label_kwargs(),
+                )
+                is not None
+            ):
                 skipped_reasons.append("local_group_or_safety_rejected")
             return found
 
@@ -944,6 +980,7 @@ class MacGeminiApprover:
                         v_snap,
                         allow_delete_group=self.config.allow_delete_group,
                         prefer_conversation_allow=self.config.prefer_conversation_allow,
+                        **self._local_label_kwargs(),
                     )
                 else:
                     still_present = find_approval_button(
@@ -961,8 +998,8 @@ class MacGeminiApprover:
     def _restore_sidebar_tab(self, pid: int, wid: int, orig_title: str) -> None:
         if not self.config.restore_tab or self._is_frontmost(pid):
             return
-        res_snap, res_tree, truncated = self._query_window(pid, wid, orig_title)
-        if not res_snap or not res_tree or truncated:
+        res_snap, res_tree, _truncated = self._query_window(pid, wid, orig_title)
+        if not res_snap or not res_tree:
             return
         orig_rows = [
             row for row, _cid, lbl in parse_sidebar_conversations(res_tree) if sidebar_title_matches(lbl, orig_title)
@@ -1045,16 +1082,6 @@ class MacGeminiApprover:
                         # Clicking invalidates the snapshot, including any sidebar tokens.
                         continue
 
-                    if effective_dry_run:
-                        if found is None:
-                            result.skipped_reasons.append("dry_run_skip_sidebar_switch")
-                        continue
-
-                    if self._is_frontmost(pid):
-                        if found is None:
-                            result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
-                        continue
-
                     candidates = [
                         (row, cid)
                         for row, cid, lbl in sidebar_rows
@@ -1066,11 +1093,22 @@ class MacGeminiApprover:
                         and not (orig_title and sidebar_title_matches(lbl, orig_title))
                     ][: self.config.max_sidebar_candidates]
 
+                    if not candidates:
+                        continue
+
+                    if effective_dry_run:
+                        result.skipped_reasons.append("dry_run_skip_sidebar_switch")
+                        continue
+
+                    if self._is_frontmost(pid):
+                        result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
+                        continue
+
                     for idx, (row, cid) in enumerate(candidates):
                         token = f"{snap}:{row}"
                         if idx > 0:
-                            ref_snap, ref_tree, partial = self._query_window(pid, wid, cid)
-                            if not ref_snap or not ref_tree or partial:
+                            ref_snap, ref_tree, _partial = self._query_window(pid, wid, cid)
+                            if not ref_snap or not ref_tree:
                                 continue
                             ref_rows = [r for r, c, _ in parse_sidebar_conversations(ref_tree) if c == cid]
                             if len(ref_rows) != 1:
