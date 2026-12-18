@@ -46,6 +46,7 @@ class CuaDriverBackend:
     ) -> None:
         self._binary = shutil.which("cua-driver") or shutil.which(str(Path.home() / ".local/bin/cua-driver"))
         self._session = f"gemini-auto-approve-{uuid.uuid4().hex}"
+        self._cursor_hidden = False
         self._windows: set[tuple[int, int]] = set()
         self._tokens: dict[str, tuple[int, int]] = {}
         self._allow_all_buttons = allow_all_buttons
@@ -75,14 +76,34 @@ class CuaDriverBackend:
             return None
         return data
 
+    def _hide_agent_cursor(self) -> None:
+        """Best-effort hide the cua-driver virtual cursor overlay for this session."""
+        if not self._binary:
+            return
+        res = self._call("set_agent_cursor_enabled", enabled=False)
+        self._cursor_hidden = res is not None
+
+    def _ensure_cursor_hidden(self) -> None:
+        if not self._cursor_hidden:
+            self._hide_agent_cursor()
+
+    def close(self) -> None:
+        """Best-effort end this cua-driver session so any cursor overlay cleans up immediately."""
+        if not self._binary:
+            return
+        self._call("end_session")
+        self._cursor_hidden = False
+
     def list_windows(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
         self._windows.clear()
         self._tokens.clear()
         if app_name != APP_NAME or bundle_id not in (None, BUNDLE_ID):
             return None
+        self._ensure_cursor_hidden()
         # A name filter performs substring matching. Use the exact bundle ID.
         data = self._call("list_windows", app=BUNDLE_ID)
         if not data or not isinstance(data.get("windows"), list):
+            self._cursor_hidden = False
             return None
         windows = []
         for window in data["windows"]:
@@ -100,8 +121,10 @@ class CuaDriverBackend:
     def list_apps(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
         if app_name != APP_NAME or bundle_id not in (None, BUNDLE_ID):
             return None
+        self._ensure_cursor_hidden()
         data = self._call("list_apps")
         if not data or not isinstance(data.get("apps"), list):
+            self._cursor_hidden = False
             return None
         # Missing or ambiguous foreground status must not permit sidebar switching.
         matches = [
@@ -121,6 +144,7 @@ class CuaDriverBackend:
         self._tokens.clear()
         if type(pid) is not int or type(window_id) is not int or (pid, window_id) not in self._windows:
             return None
+        self._ensure_cursor_hidden()
         effective_timeout_ms = max(1000, min(int(timeout_ms), 8000))
         state = self._call(
             "get_window_state",
@@ -133,6 +157,8 @@ class CuaDriverBackend:
             timeout=effective_timeout_ms / 1000 + 5,
         )
         if not state or _gemini_window(state) != (pid, window_id):
+            if not state:
+                self._cursor_hidden = False
             return None
         snap, tree = state.get("snapshot_id"), state.get("tree_markdown")
         if not isinstance(snap, str) or not snap.strip() or ":" in snap or not isinstance(tree, str):
@@ -170,7 +196,12 @@ class CuaDriverBackend:
         if target is None:
             return None
         pid, wid = target
-        return self._call("click", pid=pid, window_id=wid, element_token=element_token, delivery_mode="background")
+        try:
+            return self._call("click", pid=pid, window_id=wid, element_token=element_token, delivery_mode="background")
+        finally:
+            # Cursor-bearing actions re-show cua-driver's virtual cursor overlay;
+            # re-hide it immediately so background approval never leaves a cursor on screen.
+            self._hide_agent_cursor()
 
     def status(self) -> dict[str, Any]:
         """Probe tree access without returning window titles, content or tokens."""

@@ -332,79 +332,83 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
         else:
             driver = CuaDriverBackend()
 
-    if args.command == "doctor":
-        status = (
-            driver.status()
-            if driver
-            else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
-        )
-        if args.as_json:
-            print(json.dumps(status, ensure_ascii=False, indent=2))
-        else:
-            print(_format_doctor_text(status))
-        return 0 if status["ready"] else 1
-
-    assert app_config is not None
-    approver = MacGeminiApprover(app_config, backend=driver or backend)
-
-    if args.command == "once":
-        result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=app_config.dry_run)
-        if args.as_json:
-            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
-        else:
-            print(_format_scan_text(result, dry_run=app_config.dry_run))
-        return 0
-
-    if args.command == "watch":
-        raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
-        interval = _parse_float(raw_interval, 3.0, minimum=0.2)
-        if not args.as_json:
-            print(
-                f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
-                f"(backend={selected_backend}, interval={interval:.1f}s, "
-                f"prefer_persistent={app_config.prefer_persistent_allow}, "
-                f"approve_all={app_config.approve_all_buttons})",
-                flush=True,
+    try:
+        if args.command == "doctor":
+            status = (
+                driver.status()
+                if driver
+                else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
             )
-        last_warn_ts_by_reason: dict[str, float] = {}
-
-        def _emit(res: ScanResult) -> None:
             if args.as_json:
-                print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
-                return
-            warn_reasons = tuple(
-                dict.fromkeys(
-                    r
-                    for r in res.skipped_reasons
-                    if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+            else:
+                print(_format_doctor_text(status))
+            return 0 if status["ready"] else 1
+
+        assert app_config is not None
+        approver = MacGeminiApprover(app_config, backend=driver or backend)
+
+        if args.command == "once":
+            result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=app_config.dry_run)
+            if args.as_json:
+                print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_scan_text(result, dry_run=app_config.dry_run))
+            return 0
+
+        if args.command == "watch":
+            raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
+            interval = _parse_float(raw_interval, 3.0, minimum=0.2)
+            if not args.as_json:
+                print(
+                    f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
+                    f"(backend={selected_backend}, interval={interval:.1f}s, "
+                    f"prefer_persistent={app_config.prefer_persistent_allow}, "
+                    f"approve_all={app_config.approve_all_buttons})",
+                    flush=True,
                 )
-            )
-            if res.actions:
-                print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
-            elif warn_reasons:
-                now = time.monotonic()
-                to_emit = tuple(
-                    r for r in warn_reasons if now - last_warn_ts_by_reason.get(r, -math.inf) >= 300.0
-                )
-                if to_emit:
-                    for r in to_emit:
-                        last_warn_ts_by_reason[r] = now
-                    print(
-                        f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
-                        f"[backend={selected_backend}, windows={res.windows_scanned}]",
-                        flush=True,
+            last_warn_ts_by_reason: dict[str, float] = {}
+
+            def _emit(res: ScanResult) -> None:
+                if args.as_json:
+                    print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
+                    return
+                warn_reasons = tuple(
+                    dict.fromkeys(
+                        r
+                        for r in res.skipped_reasons
+                        if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
                     )
+                )
+                if res.actions:
+                    print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
+                elif warn_reasons:
+                    now = time.monotonic()
+                    to_emit = tuple(
+                        r for r in warn_reasons if now - last_warn_ts_by_reason.get(r, -math.inf) >= 300.0
+                    )
+                    if to_emit:
+                        for r in to_emit:
+                            last_warn_ts_by_reason[r] = now
+                        print(
+                            f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
+                            f"[backend={selected_backend}, windows={res.windows_scanned}]",
+                            flush=True,
+                        )
 
-        approver.watch(
-            interval=interval,
-            dry_run=app_config.dry_run,
-            target_chat_id=args.chat_id,
-            on_scan=_emit,
-        )
-        return 0
+            approver.watch(
+                interval=interval,
+                dry_run=app_config.dry_run,
+                target_chat_id=args.chat_id,
+                on_scan=_emit,
+            )
+            return 0
 
-    parser.error(f"Unknown command: {args.command}")
-    return 2
+        parser.error(f"Unknown command: {args.command}")
+        return 2
+    finally:
+        if driver is not None:
+            driver.close()
 
 
 if __name__ == "__main__":

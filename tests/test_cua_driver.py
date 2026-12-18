@@ -29,6 +29,8 @@ QUERY = {"pid": 12, "window_id": 34, "query": "允许", "max_elements": 100, "ti
 def driver(monkeypatch):
     calls = []
     responses = {
+        "set_agent_cursor_enabled": {"enabled": False},
+        "end_session": {"active": False},
         "list_windows": {"windows": [WINDOW]},
         "list_apps": {"apps": [{"pid": 12, "bundle_id": BUNDLE_ID, "active": False}]},
         "get_window_state": {**WINDOW, "snapshot_id": "snap", "tree_markdown": TREE, "truncated": False},
@@ -57,16 +59,27 @@ def test_doctor_is_read_only_and_uses_separate_sessions(driver, capsys):
     info = json.loads(capsys.readouterr().out)
     assert info["ready"] and info["window_count"] == 1
     assert info["app_pids"] == [12] and "Scheduled" not in str(info)
-    assert [tool for tool, _ in calls] == ["list_windows", "get_window_state"]
-    assert calls[0][1]["app"] == BUNDLE_ID
-    assert calls[1][1]["include_screenshot"] is False
-    assert calls[0][1]["session"] == calls[1][1]["session"]
+    assert [tool for tool, _ in calls] == [
+        "set_agent_cursor_enabled",
+        "list_windows",
+        "get_window_state",
+        "end_session",
+    ]
+    assert calls[0][1]["enabled"] is False
+    assert calls[1][1]["app"] == BUNDLE_ID
+    assert calls[2][1]["include_screenshot"] is False
+    assert calls[0][1]["session"] == calls[1][1]["session"] == calls[2][1]["session"] == calls[3][1]["session"]
     assert cli.main(["once", "--backend", "cua-driver", "--prefer-conversation-allow", "--dry-run", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["approved_count"] == 0
     assert result["actions"][0]["button_label"] == "在此对话中允许"
-    assert [tool for tool, _ in calls[2:]] == ["list_windows", "get_window_state"]
-    assert calls[2][1]["session"] != calls[0][1]["session"]
+    assert [tool for tool, _ in calls[4:]] == [
+        "set_agent_cursor_enabled",
+        "list_windows",
+        "get_window_state",
+        "end_session",
+    ]
+    assert calls[4][1]["session"] != calls[0][1]["session"]
 
 
 def test_missing_driver_never_falls_back_to_native(driver, monkeypatch, capsys):
@@ -136,7 +149,7 @@ def test_background_press_requires_latest_token_and_consumes_snapshot(driver, ro
     assert client.get_window_state(**QUERY)
     token = f"snap:{row}"
     assert client.click(token) == {"ok": True}
-    assert calls[-1] == (
+    assert calls[-2] == (
         "click",
         {
             "pid": 12,
@@ -145,6 +158,10 @@ def test_background_press_requires_latest_token_and_consumes_snapshot(driver, ro
             "element_token": token,
             "session": calls[0][1]["session"],
         },
+    )
+    assert calls[-1] == (
+        "set_agent_cursor_enabled",
+        {"enabled": False, "session": calls[0][1]["session"]},
     )
     assert client.click("snap:22") is None
     assert sum(tool == "click" for tool, _ in calls) == 1
@@ -267,5 +284,30 @@ def test_truncated_snapshot_allows_sidebar_click_but_blocks_approval_buttons(dri
     state = client.get_window_state(**QUERY)
     assert state is not None and state["truncated"] is True
     assert client.click("snap:11") == {"ok": True}
-    assert calls[-1][0] == "click"
-    assert calls[-1][1]["element_token"] == "snap:11"
+    assert calls[-2][0] == "click"
+    assert calls[-2][1]["element_token"] == "snap:11"
+    assert calls[-1][0] == "set_agent_cursor_enabled"
+    assert calls[-1][1]["enabled"] is False
+
+
+def test_agent_cursor_rehidden_after_transport_failure_and_ignores_unsupported_driver(driver):
+    calls, responses = driver
+    client = CuaDriverBackend()
+    assert client.list_windows("Gemini") == {"windows": [WINDOW]}
+    assert client.list_windows("Gemini") == {"windows": [WINDOW]}
+    # Hidden once on first scan, not repeated redundantly while healthy
+    assert sum(tool == "set_agent_cursor_enabled" for tool, _ in calls) == 1
+
+    # Simulate daemon restart / transport error on list_windows -> re-hides cursor on next scan
+    responses["list_windows"] = subprocess.CalledProcessError(1, "driver")
+    assert client.list_windows("Gemini") is None
+    responses["list_windows"] = {"windows": [WINDOW]}
+    assert client.list_windows("Gemini") == {"windows": [WINDOW]}
+    assert sum(tool == "set_agent_cursor_enabled" for tool, _ in calls) == 2
+
+    # Older cua-driver lacking set_agent_cursor_enabled must not break scanning or clicking
+    responses["set_agent_cursor_enabled"] = subprocess.CalledProcessError(1, "driver")
+    legacy_client = CuaDriverBackend()
+    assert legacy_client.list_windows("Gemini") == {"windows": [WINDOW]}
+    assert legacy_client.get_window_state(**QUERY) is not None
+    assert legacy_client.click("snap:21") == {"ok": True}
