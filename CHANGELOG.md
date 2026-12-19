@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2026-12-19
+
+### Fixed
+- **Gemini 4 Helium model-selector guard (`approver.py`)**: Add `"helium"`, `"4 helium"`, and `"氦"` to `CHROME_OR_MODEL_LABELS` (alongside existing `"hydrogen"` and `"4 hydrogen"` compatibility entries) so model-picker buttons are never clicked as approvals.
+
 ## [0.1.8] - 2026-12-18
 
 ### Fixed

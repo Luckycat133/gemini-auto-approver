@@ -190,7 +190,9 @@ def test_model_selector_and_chrome_buttons_are_never_matched_even_with_approve_a
   - [10] AXGroup (选择模型)
     - [20] AXButton (取消) [actions=[press]]
     - [21] AXButton (Hydrogen) [actions=[press]]
-    - [22] AXButton (Carbon) [actions=[press]]"""
+    - [22] AXButton (Carbon) [actions=[press]]
+    - [23] AXButton (Helium) [actions=[press]]
+    - [24] AXButton (氦) [actions=[press]]"""
     assert (
         find_approval_button(
             popover_menu,
