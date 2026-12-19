@@ -1,0 +1,143 @@
+"""Configuration, scan result models, and warning/stall state tracking."""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .card_matcher import prefer_conversation_allow_enabled
+
+STALL_SKIP_REASONS = frozenset(
+    {
+        "tree_truncated",
+        "window_state_unavailable",
+        "ax_unavailable_or_no_windows",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ApproverConfig:
+    """Configuration options for MacGeminiApprover."""
+
+    app_name: str = "Gemini"
+    bundle_id: str | None = None
+    dry_run: bool = False
+    restore_tab: bool = False
+    allow_delete_group: bool = False
+    require_local_context: bool = False
+    verify_dismissal: bool = True
+    switch_delay_seconds: float = 0.8
+    verify_delay_seconds: float = 0.8
+    timeout_ms: int = 20000
+    max_elements: int = 2000
+    max_sidebar_candidates: int = 3
+    prefer_conversation_allow: bool = field(default_factory=prefer_conversation_allow_enabled)
+    prefer_persistent_allow: bool = False
+    approve_all_buttons: bool = False
+    skip_questions: bool = True
+    extra_always_allow: tuple[str, ...] = ()
+    extra_conversation_allow: tuple[str, ...] = ()
+    extra_allow: tuple[str, ...] = ()
+    extra_allow_once: tuple[str, ...] = ()
+    extra_deny: tuple[str, ...] = ()
+    ignore_labels: tuple[str, ...] = ()
+
+
+@dataclass
+class ApprovalAction:
+    """Outcome for a single matched confirmation card."""
+
+    pid: int
+    window_id: int
+    element_token: str
+    button_label: str
+    chat_id: str | None = None
+    window_title: str | None = None
+    via_sidebar: bool = False
+    dry_run: bool = False
+    clicked: bool = False
+    verified_dismissed: bool | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "window_id": self.window_id,
+            "element_token": self.element_token,
+            "button_label": self.button_label,
+            "chat_id": self.chat_id,
+            "window_title": self.window_title,
+            "via_sidebar": self.via_sidebar,
+            "dry_run": self.dry_run,
+            "clicked": self.clicked,
+            "verified_dismissed": self.verified_dismissed,
+            "error": self.error,
+        }
+
+
+@dataclass
+class ScanResult:
+    """Aggregated result of one approval scan pass."""
+
+    windows_scanned: int = 0
+    actions: list[ApprovalAction] = field(default_factory=list)
+    skipped_reasons: list[str] = field(default_factory=list)
+
+    @property
+    def matched_count(self) -> int:
+        return len(self.actions)
+
+    @property
+    def approved_count(self) -> int:
+        return sum(
+            1
+            for action in self.actions
+            if action.clicked and action.error is None and action.verified_dismissed is not False
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "windows_scanned": self.windows_scanned,
+            "matched_count": self.matched_count,
+            "approved_count": self.approved_count,
+            "actions": [action.to_dict() for action in self.actions],
+            "skipped_reasons": list(self.skipped_reasons),
+        }
+
+
+@dataclass
+class WatchWarningThrottler:
+    """Deduplicates repeated skip warnings across watch polls."""
+
+    cooldown_seconds: float = 300.0
+    last_emitted_at: dict[str, float] = field(default_factory=dict)
+
+    def due_reasons(self, skipped_reasons: list[str], now: float | None = None) -> tuple[str, ...]:
+        reasons = tuple(dict.fromkeys(r for r in skipped_reasons if r in STALL_SKIP_REASONS))
+        if not reasons:
+            return ()
+        ts = time.monotonic() if now is None else now
+        due = tuple(r for r in reasons if ts - self.last_emitted_at.get(r, -math.inf) >= self.cooldown_seconds)
+        for reason in due:
+            self.last_emitted_at[reason] = ts
+        return due
+
+
+@dataclass
+class StallBackoffTracker:
+    """Tracks consecutive watch stalls and computes exponential sleep intervals."""
+
+    poll_interval: float
+    backoff_cap: float
+    consecutive_stalls: int = 0
+
+    def next_sleep(self, result: ScanResult) -> float:
+        is_stall = not result.actions and any(r in STALL_SKIP_REASONS for r in result.skipped_reasons)
+        if not is_stall:
+            self.consecutive_stalls = 0
+            return self.poll_interval
+        self.consecutive_stalls += 1
+        return min(self.backoff_cap, self.poll_interval * (2 ** min(self.consecutive_stalls, 10)))

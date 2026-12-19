@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .approver import ApproverConfig, AXBackend, MacGeminiApprover, ScanResult, _normalize_label_set
+from .approver import AXBackend, MacGeminiApprover
+from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
+from .card_matcher import normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
 
@@ -317,13 +319,13 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
         if app_name != APP_NAME or bundle_id not in (None, BUNDLE_ID):
             parser.error(f"cua-driver only supports {APP_NAME}.app ({BUNDLE_ID})")
         if app_config is not None:
-            extra_allowed = _normalize_label_set(
+            extra_allowed = normalize_label_set(
                 app_config.extra_always_allow
                 + app_config.extra_conversation_allow
                 + app_config.extra_allow
                 + app_config.extra_allow_once
             )
-            extra_deny = _normalize_label_set(app_config.extra_deny + app_config.ignore_labels)
+            extra_deny = normalize_label_set(app_config.extra_deny + app_config.ignore_labels)
             driver = CuaDriverBackend(
                 allow_all_buttons=app_config.approve_all_buttons,
                 extra_allowed_labels=extra_allowed,
@@ -367,29 +369,17 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                     f"approve_all={app_config.approve_all_buttons})",
                     flush=True,
                 )
-            last_warn_ts_by_reason: dict[str, float] = {}
+            warning_throttler = WatchWarningThrottler(cooldown_seconds=300.0)
 
             def _emit(res: ScanResult) -> None:
                 if args.as_json:
                     print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
                     return
-                warn_reasons = tuple(
-                    dict.fromkeys(
-                        r
-                        for r in res.skipped_reasons
-                        if r in {"tree_truncated", "window_state_unavailable", "ax_unavailable_or_no_windows"}
-                    )
-                )
                 if res.actions:
                     print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
-                elif warn_reasons:
-                    now = time.monotonic()
-                    to_emit = tuple(
-                        r for r in warn_reasons if now - last_warn_ts_by_reason.get(r, -math.inf) >= 300.0
-                    )
+                else:
+                    to_emit = warning_throttler.due_reasons(res.skipped_reasons)
                     if to_emit:
-                        for r in to_emit:
-                            last_warn_ts_by_reason[r] = now
                         print(
                             f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
                             f"[backend={selected_backend}, windows={res.windows_scanned}]",

@@ -564,8 +564,6 @@ class NativeAXRuntime:
         return {"ok": True, "delivery_mode": "background", "backend": "native_macos_ax"}
 
 
-_NativeAXRuntime = NativeAXRuntime
-
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIME_INSTANCE: NativeAXRuntime | None = None
 _RUNTIME_UNAVAILABLE = False
