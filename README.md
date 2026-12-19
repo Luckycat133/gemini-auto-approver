@@ -1,5 +1,10 @@
 # gemini-auto-approver
 
+**English** · [简体中文](README.zh-CN.md)
+
+> [!NOTE]
+> **Unofficial local-only macOS utility:** Not affiliated with Google. Automates local `Gemini.app` confirmation cards via macOS Accessibility (`AXUIElement`) strictly on your machine with zero telemetry—use at your own discretion and review Google Terms of Service before automating account actions.
+
 Zero-runtime-dependency macOS Accessibility (`AXUIElement`) auto-approver for `Gemini.app` local confirmation cards.
 
 Uses only Python stdlib `ctypes` against macOS `CoreFoundation` and `ApplicationServices` frameworks by default—no external binaries, no PyObjC, and no third-party runtime dependencies.
@@ -88,6 +93,13 @@ print(result.to_dict())
 .venv/bin/python -m ruff check src tests
 .venv/bin/python -m pytest -q
 ```
+
+## Roadmap, Contributing & Security
+
+- **Ecosystem Roadmap:** [ROADMAP.md](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security & Privacy:** [SECURITY.md](SECURITY.md)
+- **Discussions & Q&A:** [Gemini Web Ecosystem Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
 
 ## License
 
