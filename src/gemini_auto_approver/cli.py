@@ -16,6 +16,7 @@ from typing import Any
 from . import __version__
 from .approver import AXBackend, MacGeminiApprover
 from .approver_state import (
+    DEFAULT_MAX_STATE_BYTES,
     ApproverConfig,
     ScanResult,
     SymlinkSecurityError,
@@ -108,7 +109,7 @@ def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = 
     return app_name, bundle_id
 
 
-def load_config_file(path: Path | None) -> dict[str, Any]:
+def load_config_file(path: Path | None, *, max_bytes: int = DEFAULT_MAX_STATE_BYTES) -> dict[str, Any]:
     """Load optional JSON configuration file with strict error reporting and symlink checks."""
     if path is None:
         return {}
@@ -122,6 +123,8 @@ def load_config_file(path: Path | None) -> dict[str, Any]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Config path is not a regular file: {target}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Config file exceeds max size ({max_bytes} bytes): {target}")
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
             fd = -1
             data = json.load(handle)

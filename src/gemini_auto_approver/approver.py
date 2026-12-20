@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -424,8 +425,14 @@ class MacGeminiApprover:
                 if not isinstance(win, dict) or win.get("layer") != 0:
                     continue
                 bounds = win.get("bounds")
-                if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
-                    continue
+                if isinstance(bounds, dict):
+                    raw_width = bounds.get("width")
+                    try:
+                        width = float(raw_width) if raw_width is not None else 0.0
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(width) or width < 300:
+                        continue
                 pid, wid = win.get("pid"), win.get("window_id")
                 if not isinstance(pid, int) or not isinstance(wid, int):
                     continue
