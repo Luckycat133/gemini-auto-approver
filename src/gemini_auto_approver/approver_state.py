@@ -67,7 +67,11 @@ def save_json_atomic(
     _reject_ancestor_symlinks(parent)
     _reject_symlink(target)
     try:
-        os.chmod(parent, 0o700)
+        dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.fchmod(dir_fd, 0o700)
+        finally:
+            os.close(dir_fd)
     except OSError:
         pass
 
