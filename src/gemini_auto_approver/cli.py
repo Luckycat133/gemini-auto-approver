@@ -28,6 +28,13 @@ def _str_tuple(raw: Any) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
 
 
+def _emit_line(text: str, *, flush: bool = False) -> None:
+    try:
+        print(text, flush=flush)
+    except BrokenPipeError:
+        pass
+
+
 def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> float:
     if raw is None or isinstance(raw, bool):
         val = default
@@ -41,6 +48,12 @@ def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> f
     if minimum is not None:
         val = max(minimum, val)
     return val
+
+
+def _validate_strict_positive_finite(value: float, name: str) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number greater than 0, got {value!r}")
+    return value
 
 
 def _parse_int(raw: Any, default: int, *, minimum: int | None = None) -> int:
@@ -342,9 +355,9 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
             )
             if args.as_json:
-                print(json.dumps(status, ensure_ascii=False, indent=2))
+                _emit_line(json.dumps(status, ensure_ascii=False, indent=2))
             else:
-                print(_format_doctor_text(status))
+                _emit_line(_format_doctor_text(status))
             return 0 if status["ready"] else 1
 
         assert app_config is not None
@@ -353,16 +366,21 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
         if args.command == "once":
             result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=app_config.dry_run)
             if args.as_json:
-                print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+                _emit_line(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             else:
-                print(_format_scan_text(result, dry_run=app_config.dry_run))
+                _emit_line(_format_scan_text(result, dry_run=app_config.dry_run))
             return 0
 
         if args.command == "watch":
             raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
+            if isinstance(raw_interval, int | float) and not isinstance(raw_interval, bool):
+                try:
+                    _validate_strict_positive_finite(float(raw_interval), "interval")
+                except ValueError as exc:
+                    parser.error(str(exc))
             interval = _parse_float(raw_interval, 3.0, minimum=0.2)
             if not args.as_json:
-                print(
+                _emit_line(
                     f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
                     f"(backend={selected_backend}, interval={interval:.1f}s, "
                     f"prefer_persistent={app_config.prefer_persistent_allow}, "
@@ -373,14 +391,14 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
 
             def _emit(res: ScanResult) -> None:
                 if args.as_json:
-                    print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
+                    _emit_line(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
                     return
                 if res.actions:
-                    print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
+                    _emit_line(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
                 else:
                     to_emit = warning_throttler.due_reasons(res.skipped_reasons)
                     if to_emit:
-                        print(
+                        _emit_line(
                             f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
                             f"[backend={selected_backend}, windows={res.windows_scanned}]",
                             flush=True,

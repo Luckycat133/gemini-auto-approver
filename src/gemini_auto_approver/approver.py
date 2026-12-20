@@ -543,10 +543,16 @@ class MacGeminiApprover:
             while True:
                 if stop_event is not None and stop_event.is_set():
                     break
-                result = self.scan_and_approve_once(target_chat_id=target_chat_id, dry_run=dry_run)
-                total_approved += result.approved_count
-                if on_scan is not None:
-                    on_scan(result)
+                try:
+                    result = self.scan_and_approve_once(target_chat_id=target_chat_id, dry_run=dry_run)
+                    total_approved += result.approved_count
+                    if on_scan is not None:
+                        on_scan(result)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception:
+                    logger.exception("Transient error during watch scan iteration; backing off")
+                    result = ScanResult(skipped_reasons=["window_state_unavailable"])
                 iterations += 1
                 if max_iterations is not None and iterations >= max_iterations:
                     break

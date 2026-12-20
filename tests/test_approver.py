@@ -665,6 +665,51 @@ def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     assert all("GoNow" in q and "NoWay" in q for q in extra_backend.queries)
 
 
+def test_state_atomic_write_permissions_symlink_recovery_and_bounded_dedup(tmp_path):
+    import os
+    import stat
+
+    from gemini_auto_approver.approver_state import (
+        ApprovalDedupCache,
+        SymlinkSecurityError,
+        load_json_safe,
+        save_json_atomic,
+    )
+
+    state_file = tmp_path / "nested" / "state.json"
+    payload = {"history": [f"item-{i}" for i in range(20)], "meta": {f"k{i}": i for i in range(20)}}
+    save_json_atomic(state_file, payload, max_entries=5)
+
+    parent_mode = stat.S_IMODE(os.stat(state_file.parent).st_mode)
+    file_mode = stat.S_IMODE(os.stat(state_file).st_mode)
+    assert parent_mode == 0o700
+    assert file_mode == 0o600
+
+    loaded = load_json_safe(state_file)
+    assert len(loaded["history"]) == 5
+    assert len(loaded["meta"]) == 5
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    assert load_json_safe(corrupt, default={"ok": True}) == {"ok": True}
+
+    link = tmp_path / "link.json"
+    link.symlink_to(state_file)
+    assert load_json_safe(link, default={"safe": True}) == {"safe": True}
+    with pytest.raises(SymlinkSecurityError):
+        save_json_atomic(link, {"x": 1})
+
+    cache = ApprovalDedupCache(max_entries=3)
+    cache.record("a", now=10.0)
+    cache.record("b", now=11.0)
+    cache.record("c", now=12.0)
+    cache.record("d", now=13.0)
+    assert len(cache) == 3
+    assert cache.seen_recently("a", ttl_seconds=60.0, now=14.0) is False
+    assert cache.seen_recently("d", ttl_seconds=60.0, now=14.0) is True
+    assert cache.seen_recently("d", ttl_seconds=1.0, now=20.0) is False
+
+
 def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
     class _StallingBackend:
         def __init__(self, *, mode: str) -> None:
@@ -708,3 +753,37 @@ def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
     )
     approver_unavail.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
     assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
+
+
+def test_destructive_card_rejection_and_zero_width_normalization(tmp_path):
+    from gemini_auto_approver.approver_state import load_json_safe, save_json_atomic
+    from gemini_auto_approver.card_matcher import normalize_label
+
+    assert normalize_label("Ａ​ｌｌ﻿ｏｗ  once") == "allow once"
+
+    destructive_tree = (
+        '- [0] AXWindow "Gemini - Ops"\n'
+        "  - AXGroup (Run command?)\n"
+        '    - AXStaticText = "Run rm -rf /tmp/foo on your machine?"\n'
+        "    - [20] AXButton (Cancel) [actions=[press]]\n"
+        "    - [21] AXButton (Allow once) [actions=[press]]\n"
+    )
+    assert find_approval_button(destructive_tree, "s1") is None
+    assert find_local_approval_button(destructive_tree, "s1") is None
+
+    force_push_tree = (
+        '- [0] AXWindow "Gemini - Ops"\n'
+        "  - AXGroup (Run command?)\n"
+        '    - AXStaticText = "Run git push --force origin main on your machine?"\n'
+        "    - [20] AXButton (Cancel) [actions=[press]]\n"
+        "    - [21] AXButton (Allow once) [actions=[press]]\n"
+    )
+    assert find_approval_button(force_push_tree, "s2") is None
+
+    small_limit = tmp_path / "small.json"
+    with pytest.raises(ValueError):
+        save_json_atomic(small_limit, {"blob": "x" * 200}, max_bytes=64)
+
+    large_file = tmp_path / "large.json"
+    large_file.write_text('{"blob": "' + ("y" * 200) + '"}', encoding="utf-8")
+    assert load_json_safe(large_file, default={"fallback": True}, max_bytes=64) == {"fallback": True}

@@ -203,6 +203,22 @@ def test_cli_tuning_keys_and_interval_guard_and_clamping(tmp_path, monkeypatch, 
     assert cli.main(["watch", "--config", str(cfg_file)], backend=backend) == 0
     assert captured["interval"] == 3.0
 
+    # Non-positive / non-finite intervals are rejected cleanly.
+    import pytest
+
+    for bad_val in (0, -1.5, float("nan"), float("inf")):
+        cfg_file.write_text(json.dumps({"interval": bad_val}), encoding="utf-8")
+        with pytest.raises(SystemExit, match="2"):
+            cli.main(["watch", "--config", str(cfg_file)], backend=backend)
+
+
+def test_cli_emit_line_handles_broken_pipe(monkeypatch):
+    def _raise_pipe(*_args, **_kwargs):
+        raise BrokenPipeError("pipe closed")
+
+    monkeypatch.setattr("builtins.print", _raise_pipe)
+    cli._emit_line("hello", flush=True)
+
 
 def test_cli_watch_throttles_warnings_per_reason_for_300s_across_clean_and_flapping_scans(monkeypatch, capsys):
     import re

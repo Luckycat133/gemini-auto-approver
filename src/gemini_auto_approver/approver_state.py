@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import stat
+import tempfile
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .card_matcher import prefer_conversation_allow_enabled
@@ -16,6 +22,167 @@ STALL_SKIP_REASONS = frozenset(
         "ax_unavailable_or_no_windows",
     }
 )
+DEFAULT_MAX_THROTTLE_ENTRIES = 256
+DEFAULT_MAX_DEDUP_ENTRIES = 1024
+DEFAULT_MAX_STATE_BYTES = 2_097_152
+_SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})
+
+
+class SymlinkSecurityError(OSError):
+    """Raised when a state or config path resolves to a symlink."""
+
+
+def _reject_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise SymlinkSecurityError(f"Refusing to use symlinked path: {path}")
+
+
+def _reject_ancestor_symlinks(path: Path) -> None:
+    """Check existing ancestor path components for symlinks, stopping at system roots."""
+    current = path
+    visited: set[Path] = set()
+    while True:
+        if str(current) in _SYSTEM_ROOTS or current in visited:
+            break
+        visited.add(current)
+        if current.is_symlink():
+            raise SymlinkSecurityError(f"Refusing to use symlinked ancestor path: {current}")
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+
+
+def save_json_atomic(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    max_entries: int | None = None,
+    max_bytes: int = DEFAULT_MAX_STATE_BYTES,
+) -> Path:
+    """Atomically write JSON state/config with 0o700 parent dir and 0o600 file mode."""
+    target = Path(path)
+    parent = target.parent
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _reject_ancestor_symlinks(parent)
+    _reject_symlink(target)
+    try:
+        os.chmod(parent, 0o700)
+    except OSError:
+        pass
+
+    data_to_write = dict(payload)
+    if max_entries is not None and max_entries >= 0:
+        for key, value in list(data_to_write.items()):
+            if isinstance(value, list) and len(value) > max_entries:
+                data_to_write[key] = value[-max_entries:]
+            elif isinstance(value, dict) and len(value) > max_entries:
+                trimmed_keys = list(value.keys())[-max_entries:]
+                data_to_write[key] = {k: value[k] for k in trimmed_keys}
+
+    encoded = (json.dumps(data_to_write, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(encoded) > max_bytes:
+        raise ValueError(f"Serialized JSON payload ({len(encoded)} bytes) exceeds max_bytes ({max_bytes})")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        view = memoryview(encoded)
+        written = 0
+        while written < len(encoded):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write while persisting state file")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        _reject_ancestor_symlinks(parent)
+        _reject_symlink(target)
+        os.replace(tmp_path, target)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def load_json_safe(
+    path: Path,
+    *,
+    default: dict[str, Any] | None = None,
+    max_bytes: int = DEFAULT_MAX_STATE_BYTES,
+) -> dict[str, Any]:
+    """Safely load JSON state/config, recovering to default on corruption or symlink."""
+    fallback = dict(default) if default is not None else {}
+    target = Path(path)
+    try:
+        _reject_ancestor_symlinks(target.parent)
+    except SymlinkSecurityError:
+        return fallback
+    if target.is_symlink():
+        return fallback
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError:
+        return fallback
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return fallback
+        if st.st_size > max_bytes:
+            return fallback
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            parsed = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        return fallback
+    if not isinstance(parsed, dict):
+        return fallback
+    return parsed
+
+
+@dataclass
+class ApprovalDedupCache:
+    """Bounded LRU deduplication cache for approval fingerprints over multi-day runs."""
+
+    max_entries: int = DEFAULT_MAX_DEDUP_ENTRIES
+    _entries: OrderedDict[str, float] = field(default_factory=OrderedDict)
+
+    def __post_init__(self) -> None:
+        if self.max_entries < 1:
+            self.max_entries = 1
+
+    def seen_recently(self, key: str, ttl_seconds: float, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
+        existing = self._entries.get(key)
+        if existing is None:
+            return False
+        if ts - existing > ttl_seconds:
+            del self._entries[key]
+            return False
+        self._entries.move_to_end(key)
+        return True
+
+    def record(self, key: str, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        if key in self._entries:
+            self._entries.move_to_end(key)
+            self._entries[key] = ts
+        else:
+            self._entries[key] = ts
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
 @dataclass(frozen=True)
