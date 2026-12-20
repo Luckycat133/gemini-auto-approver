@@ -14,6 +14,7 @@
 - **安全优先匹配规则**：
   - 必须同时存在配对的拒绝/取消按钮与允许按钮（默认优先级：`Allow once` > `Allow` > `Always allow`）。
   - 支持通过 `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` 或 `--prefer-conversation-allow`（`--no-prefer-conversation-allow` 可覆盖环境变量）启用对话级授权：在唯一匹配对话的已验证本地卡片上优先选择 `Allow in this conversation`，否则回退到 `Allow once`，绝不选择 `Always allow`。
+  - 部分旧版本地工具可能仅提供 `Allow` 与 `Cancel`；启用该偏好后，在已核验的当前对话中仍可用于单次操作。
   - 默认拒绝包含破坏性删除分组（`删除` / `delete`）的卡片。
   - 针对定时或未解析的 Mac 任务卡片（`--chat-id` 或 `--require-local-context`），强制要求同一 `AXGroup` 中具备本机执行语境。
   - 拒绝截断的 AX 快照；`Gemini.app` 位于前台时跳过侧边栏切换；点击后重新读取 AX 树核验卡片已消失。

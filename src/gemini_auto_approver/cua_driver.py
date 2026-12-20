@@ -104,9 +104,11 @@ class CuaDriverBackend:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     timeout=effective_timeout,
-                    check=True,
+                    check=False,
                 )
-                raw_stdout = result.stdout
+                if getattr(result, "returncode", 0) != 0:
+                    return None
+                raw_stdout = getattr(result, "stdout", b"") or b""
             else:
                 proc = subprocess.Popen(
                     cmd,

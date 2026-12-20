@@ -118,6 +118,11 @@ class NativeAXRuntime:
     def _cfstr(self, text: str) -> int:
         return int(self._cf.CFStringCreateWithCString(None, text.encode("utf-8"), _K_CF_STRING_ENCODING_UTF8) or 0)
 
+    def _retain(self, ref: int | None) -> int | None:
+        if ref:
+            self._cf.CFRetain(c_void_p(ref))
+        return ref
+
     def _release(self, ref: int | None) -> None:
         if ref:
             self._cf.CFRelease(c_void_p(ref))

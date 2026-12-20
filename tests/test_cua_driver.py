@@ -39,7 +39,7 @@ def driver(monkeypatch):
 
     def run(command, *, timeout, check, stdout, stderr):
         assert command[:2] == ["/mock/cua-driver", "call"]
-        assert timeout > 0 and check and stdout == subprocess.PIPE and stderr == subprocess.DEVNULL
+        assert timeout > 0 and stdout == subprocess.PIPE and stderr == subprocess.DEVNULL
         tool = command[2]
         calls.append((tool, json.loads(command[3])))
         payload = responses[tool]

@@ -314,7 +314,11 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
         restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
         allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
         require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
-        verify_dismissal=False if args.no_verify else _bool(None, "verify_dismissal", True),
+        verify_dismissal=(
+            False
+            if args.no_verify
+            else _bool(getattr(args, "verify_dismissal", None), "verify_dismissal", True)
+        ),
         switch_delay_seconds=_parse_float(cfg.get("switch_delay_seconds"), 0.8, minimum=0.0),
         verify_delay_seconds=_parse_float(cfg.get("verify_delay_seconds"), 0.8, minimum=0.0),
         timeout_ms=_parse_int(cfg.get("timeout_ms"), 20000, minimum=1),
