@@ -63,6 +63,7 @@ def save_json_atomic(
     """Atomically write JSON state/config with 0o700 parent dir and 0o600 file mode."""
     target = Path(path)
     parent = target.parent
+    _reject_ancestor_symlinks(parent)
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _reject_ancestor_symlinks(parent)
     _reject_symlink(target)
