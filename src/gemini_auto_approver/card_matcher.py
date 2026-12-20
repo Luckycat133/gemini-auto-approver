@@ -22,7 +22,6 @@ AX_SHORTCUT_SUFFIX_RE = re.compile(
 )
 AX_DELETE_GROUP_RE = re.compile(r'AXGroup\s+[("][^\n]*(?:删除|刪除|delete)', re.IGNORECASE)
 AX_GROUP_HEADER_RE = re.compile(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")')
-_AX_GROUP_HEADER_RE = AX_GROUP_HEADER_RE
 AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE)
 DESTRUCTIVE_ACTION_RE = re.compile(
     r"\b(?:delete|destroy|wipe|erase|purge|revoke|uninstall|format)\b|永久删除|彻底删除|清空|销毁|删库|强制推送",
@@ -337,7 +336,6 @@ ALWAYS_ALLOW = frozenset(
         "immer zulassen",
         "immer erlauben",
         "permitir siempre",
-        "permitir sempre",
         "consenti sempre",
         "всегда разрешать",
     }
@@ -497,7 +495,7 @@ def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, lis
         if not buttons:
             continue
         groups.append((chunk, buttons))
-        match = _AX_GROUP_HEADER_RE.search(line)
+        match = AX_GROUP_HEADER_RE.search(line)
         if match is not None:
             label = match.group(1)[1:-1].strip()
             if label:
@@ -642,7 +640,7 @@ def find_local_approval_button(
     lines = tree_markdown.splitlines()
     groups: dict[str, list[str]] = {}
     for index, line in enumerate(lines):
-        match = _AX_GROUP_HEADER_RE.search(line)
+        match = AX_GROUP_HEADER_RE.search(line)
         if match is None:
             continue
         label = match[1][1:-1].strip()

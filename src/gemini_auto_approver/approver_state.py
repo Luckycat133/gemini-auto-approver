@@ -22,7 +22,6 @@ STALL_SKIP_REASONS = frozenset(
         "ax_unavailable_or_no_windows",
     }
 )
-DEFAULT_MAX_THROTTLE_ENTRIES = 256
 DEFAULT_MAX_DEDUP_ENTRIES = 1024
 DEFAULT_MAX_STATE_BYTES = 2_097_152
 _SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})

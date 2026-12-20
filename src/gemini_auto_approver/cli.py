@@ -399,11 +399,6 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
 
         if args.command == "watch":
             raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
-            if isinstance(raw_interval, int | float) and not isinstance(raw_interval, bool):
-                try:
-                    _validate_strict_positive_finite(float(raw_interval), "interval")
-                except ValueError as exc:
-                    parser.error(str(exc))
             interval = _parse_float(raw_interval, 3.0, minimum=0.2)
             if not args.as_json:
                 _emit_line(

@@ -59,6 +59,19 @@ gemini-auto-approve once --prefer-conversation-allow --dry-run
 gemini-auto-approve watch --interval 3.0 --restore-tab
 ```
 
+指定特定定时任务会话并恢复原标签页：
+
+```bash
+gemini-auto-approve once --chat-id c_scheduled --restore-tab
+```
+
+使用可选的 `cua-driver` 后端（仅限 `Gemini.app`）：
+
+```bash
+gemini-auto-approve doctor --backend cua-driver
+gemini-auto-approve once --backend cua-driver --dry-run
+```
+
 ## 开发与测试
 
 ```bash

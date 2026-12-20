@@ -50,8 +50,6 @@ from .macos_ax import run_native_ax_tool
 
 logger = logging.getLogger(__name__)
 
-_normalize_label_set = normalize_label_set
-
 __all__ = [
     "AFFIRM_PRIORITY",
     "ALL_BUTTONS_QUERY",

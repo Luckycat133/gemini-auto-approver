@@ -122,11 +122,6 @@ class NativeAXRuntime:
         if ref:
             self._cf.CFRelease(c_void_p(ref))
 
-    def _retain(self, ref: int) -> int:
-        if ref:
-            self._cf.CFRetain(c_void_p(ref))
-        return ref
-
     def _py_str(self, ref: int | None) -> str | None:
         if not ref or int(self._cf.CFGetTypeID(c_void_p(ref))) != self._cf_str_tid:
             return None
@@ -274,6 +269,15 @@ class NativeAXRuntime:
                 pids.append(pid)
         return pids
 
+    def close(self) -> None:
+        """Release all retained AX element references across cached snapshots."""
+        with self._lock:
+            snapshots = list(self._snapshots.values())
+            self._snapshots.clear()
+        for snap_map in snapshots:
+            for ref in snap_map.values():
+                self._release(ref)
+
     def _store_snapshot(self, elements: dict[int, int]) -> str:
         snap_id = f"ax-{uuid.uuid4().hex[:12]}"
         evicted: list[dict[int, int]] = []
@@ -373,7 +377,6 @@ class NativeAXRuntime:
         lines: list[str] = []
         visited = 0
         row_idx = 0
-        truncated = False
         depth_capped = False
         last_groups: tuple[str, ...] = ()
         element_cap = max(1, int(max_elements))

@@ -254,7 +254,8 @@ class CuaDriverBackend:
         finally:
             # Cursor-bearing actions re-show cua-driver's virtual cursor overlay;
             # re-hide it immediately so background approval never leaves a cursor on screen.
-            self._hide_agent_cursor()
+            if self._binary:
+                self._hide_agent_cursor()
 
     def status(self) -> dict[str, Any]:
         """Probe tree access without returning window titles, content or tokens."""
