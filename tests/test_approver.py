@@ -542,6 +542,59 @@ def test_local_mode_skips_question_groups_and_guards_positional_fallback():
     assert find_local_approval_button(noisy_tree, "s2", approve_all_buttons=True) is None
 
 
+def test_local_app_blender_and_folder_skip_cards_approve_while_questions_stay_skipped():
+    # Real Blender local-app permission card (title is "Blender", body says "要允许 Gemini 使用...")
+    blender_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [11] AXButton (“洪荒项目策划案评估”，需要注意) [id=sidebar.conversation.c_hh actions=[press]]\n'
+        "  - AXGroup (Blender)\n"
+        '    - AXStaticText = "要允许 Gemini 使用“blender setup lighting”吗？"\n'
+        '    - AXStaticText = "选择允许 Gemini 在此应用上执行操作，无需再询问。"\n'
+        '    - [20] AXButton "始终允许" [actions=press]\n'
+        '    - [21] AXButton "允许一次" [actions=press]\n'
+        '    - [22] AXButton "不允许" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        blender_tree, "s1", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s1:20", "始终允许")
+
+    # Real folder-access card with ["允许", "跳过"] buttons (must NOT be misclassified as a question!)
+    folder_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        "  - AXGroup (关联文件夹)\n"
+        '    - AXStaticText = "允许访问以下文件夹： /Users/jack/Documents/DevProjects"\n'
+        '    - [30] AXButton "允许" [actions=press]\n'
+        '    - [31] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        folder_tree, "s2", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s2:30", "允许")
+
+    # Flat/unwrapped native AX tail card (no AXGroup wrapper around static text & buttons)
+    flat_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [10] AXButton (更多操作) [actions=press]\n'
+        '  - AXStaticText = "要允许 Gemini 在你的设备上搜索文件和文件夹名称以查找相关文件夹吗？"\n'
+        '  - [40] AXButton "允许" [actions=press]\n'
+        '  - [41] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        flat_tree, "s3", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s3:40", "允许")
+
+    # Multi-option user question with Skip must STILL be skipped!
+    multi_q = (
+        '- [0] AXWindow "Gemini - Q"\n'
+        "  - AXGroup (要允许 Gemini 使用哪种方案？)\n"
+        '    - [50] AXButton "方案 A" [actions=press]\n'
+        '    - [51] AXButton "方案 B" [actions=press]\n'
+        '    - [52] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        multi_q, "s4", prefer_persistent_allow=True, approve_all_buttons=True, skip_questions=True
+    ) is None
+
+
 def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     class QueryEnforcingBackend:
         def __init__(self, *, active_chat: str, card_lines: list[str], ineffective: bool = False) -> None:

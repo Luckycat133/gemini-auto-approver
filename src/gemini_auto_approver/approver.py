@@ -32,6 +32,7 @@ from .card_matcher import (
     LOCAL_CARD_QUERY,
     LOCAL_GROUP_HEADER_RE,
     LOCAL_MACHINE_CARD_RE,
+    LOCAL_QUERY_TERMS,
     NEEDS_ATTENTION_RE,
     NON_CARD_GROUP_RE,
     QUESTION_WIDGET_RE,
@@ -217,7 +218,7 @@ class MacGeminiApprover:
 
     def _build_window_query(self, *, include_local: bool, include_sidebar: bool = True) -> str:
         if self.config.approve_all_buttons or self.config.prefer_persistent_allow:
-            base = f"{ALL_BUTTONS_QUERY}|on your|在你|在您|在本机上" if include_local else ALL_BUTTONS_QUERY
+            base = f"{ALL_BUTTONS_QUERY}|{LOCAL_QUERY_TERMS}" if include_local else ALL_BUTTONS_QUERY
         elif include_local:
             base = LOCAL_CARD_QUERY
         elif include_sidebar:

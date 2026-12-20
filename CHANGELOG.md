@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] - 2026-12-20
+
+### Fixed
+- **Local App & Folder Permission Card Matching (`card_matcher.py`, `approver.py`)**: Recognize macOS Gemini.app local-app integration cards (e.g., Blender `"要允许 Gemini 使用…"` / `"选择允许 Gemini 在此应用上执行操作"`) and folder access/search cards (`"关联文件夹"` / `"允许访问以下文件夹"` / `"搜索文件夹"`) instead of skipping them with `missing_local_machine_context`, and stop misclassifying 2-button `["允许", "跳过"]` / `["Allow", "Skip"]` permission cards as user questions (multi-option question cards with Skip remain safely skipped).
+- **Native macOS AX Unlabeled SwiftUI Card Containers (`macos_ax.py`, `card_matcher.py`)**: Synthesize concise card group headers from direct `AXStaticText` + `AXButton` children on unlabeled SwiftUI `AXGroup` containers and support flat tail-card fallback so the zero-dependency `native` backend matches all cards consistently with `cua-driver`.
+
 ## [0.1.9] - 2026-12-19
 
 ### Fixed

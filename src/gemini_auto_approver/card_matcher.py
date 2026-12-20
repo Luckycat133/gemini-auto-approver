@@ -6,7 +6,13 @@ import os
 import re
 
 LOCAL_MACHINE_CARD_RE = re.compile(
-    r"on your (?:machine|computer|device|mac)\b|在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上",
+    r"on your (?:machine|computer|device|mac)\b|"
+    r"on this (?:machine|computer|device|mac)\b|"
+    r"(?:take actions )?in this app\b|"
+    r"allow gemini to (?:use|access|search|run)\b|"
+    r"allow access to (?:the following )?(?:folder|directory|files?)\b|"
+    r"在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上|在本地|"
+    r"在此应用上(?:执行操作)?|要允许\s*Gemini\s*使用|允许访问以下文件夹",
     re.IGNORECASE,
 )
 AX_BUTTON_LINE_RE = re.compile(
@@ -30,7 +36,9 @@ NEEDS_ATTENTION_RE = re.compile(
     re.IGNORECASE,
 )
 LOCAL_GROUP_HEADER_RE = re.compile(
-    r"^(?:要运行|要允许|运行命令|执行|确认|run\b|allow gemini to\b|execute\b|confirm\b)", re.IGNORECASE
+    r"^(?:要运行|要允许|运行命令|执行|确认|允许访问|关联文件夹|搜索文件夹|"
+    r"run\b|allow gemini to\b|allow access\b|link folder\b|search folder\b|execute\b|confirm\b)",
+    re.IGNORECASE,
 )
 QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
 EXCLUDED_BUTTON_ID_RE = re.compile(
@@ -104,7 +112,11 @@ APPROVAL_QUERY = (
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
 )
 COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
-LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|on your|在你|在您|在本机上"
+LOCAL_QUERY_TERMS = (
+    "on your|on this|in this app|Allow Gemini|Allow access|"
+    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|关联文件夹|搜索文件夹|跳过|Skip"
+)
+LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"
 ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
 
 DENY_LABELS = frozenset(
@@ -391,7 +403,23 @@ def select_button(
     if ignore_labels:
         buttons = [(row, label) for row, label in buttons if label not in ignore_labels]
     deny_set = DENY_LABELS | extra_deny
-    if not any(label in deny_set for _, label in buttons):
+    core_allow_set = (
+        ALWAYS_ALLOW
+        | extra_always_allow
+        | CONVERSATION_ALLOW
+        | extra_conversation_allow
+        | ALLOW
+        | extra_allow
+        | ALLOW_ONCE
+        | extra_allow_once
+    )
+    has_deny = any(label in deny_set for _, label in buttons)
+    is_two_button_allow_skip = (
+        len(buttons) == 2
+        and any(label in SKIP_LABELS for _, label in buttons)
+        and any(label in core_allow_set for _, label in buttons)
+    )
+    if not has_deny and not is_two_button_allow_skip:
         return None
     always_set = ALWAYS_ALLOW | extra_always_allow
     always = [(row, label) for row, label in buttons if label in always_set]
@@ -447,6 +475,9 @@ def is_question_group(group_text: str) -> bool:
         return True
     buttons = parse_ax_buttons(group_text)
     if any(label in SKIP_LABELS for _, label in buttons) and not any(label in DENY_LABELS for _, label in buttons):
+        core_allow = ALWAYS_ALLOW | CONVERSATION_ALLOW | ALLOW | ALLOW_ONCE
+        if len(buttons) == 2 and any(label in core_allow for _, label in buttons):
+            return False
         return True
     return False
 
@@ -603,21 +634,29 @@ def find_local_approval_button(
         return None
     lines = tree_markdown.splitlines()
     groups: dict[str, list[str]] = {}
+    leaf_groups: list[str] = []
     for index, line in enumerate(lines):
         match = re.search(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")', line)
         if match is None:
             continue
         label = match[1][1:-1].strip()
-        if not LOCAL_GROUP_HEADER_RE.search(label):
-            continue
         indent = len(line) - len(line.lstrip())
         end = index + 1
         while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
             end += 1
-        groups.setdefault(label, []).append("\n".join(lines[index:end]))
+        chunk = "\n".join(lines[index:end])
+        if LOCAL_GROUP_HEADER_RE.search(label):
+            groups.setdefault(label, []).append(chunk)
+        elif (
+            not NON_CARD_GROUP_RE.search(chunk)
+            and not any("\n" not in sub and "AXGroup" in sub for sub in lines[index + 1 : end])
+            and LOCAL_MACHINE_CARD_RE.search(chunk)
+            and parse_ax_buttons(chunk)
+        ):
+            leaf_groups.append(chunk)
+    candidate_groups = ["\n".join(chunks) for chunks in groups.values()] + leaf_groups
     found: tuple[str, str] | None = None
-    for chunks in groups.values():
-        group = "\n".join(chunks)
+    for group in candidate_groups:
         if skip_questions and is_question_group(group):
             continue
         if LOCAL_MACHINE_CARD_RE.search(group):
@@ -641,4 +680,35 @@ def find_local_approval_button(
                 if found is not None and choice != found:
                     return None
                 found = choice
+    if found is None and not groups and not leaf_groups:
+        # Flat native AX trees may emit an unlabeled SwiftUI card at the tail without an AXGroup header.
+        last_local_idx = -1
+        for idx, line in enumerate(lines):
+            if "AXStaticText" in line and LOCAL_MACHINE_CARD_RE.search(line):
+                last_local_idx = idx
+        if last_local_idx >= 0:
+            tail_lines = lines[last_local_idx:]
+            tail_chunk = "\n".join(tail_lines)
+            if (
+                not any("AXGroup" in line for line in tail_lines)
+                and not NON_CARD_GROUP_RE.search(tail_chunk)
+                and not (skip_questions and is_question_group(tail_chunk))
+            ):
+                tail_buttons = parse_ax_buttons(tail_chunk)
+                if 2 <= len(tail_buttons) <= 4:
+                    found = select_button(
+                        tail_buttons,
+                        snapshot_id,
+                        prefer=prefer,
+                        verified_local=current is not None,
+                        prefer_persistent=prefer_persistent_allow,
+                        approve_all_buttons=approve_all_buttons,
+                        allow_positional_fallback=False,
+                        extra_always_allow=extra_always_allow,
+                        extra_conversation_allow=extra_conversation_allow,
+                        extra_allow=extra_allow,
+                        extra_allow_once=extra_allow_once,
+                        extra_deny=extra_deny,
+                        ignore_labels=ignore_labels,
+                    )
     return found
