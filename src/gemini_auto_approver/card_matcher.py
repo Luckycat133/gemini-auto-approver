@@ -591,7 +591,7 @@ def find_approval_button(
         extra_deny=extra_deny,
         ignore_labels=ignore_labels,
     )
-    if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
+    if not (approve_all_buttons or prefer_persistent_allow) and DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
         return None
     if approve_all_buttons or prefer_persistent_allow:
         card_groups = _extract_card_groups_with_buttons(tree_markdown)

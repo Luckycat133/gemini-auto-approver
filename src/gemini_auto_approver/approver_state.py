@@ -142,12 +142,14 @@ def load_json_safe(
         if st.st_size > max_bytes:
             return fallback
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
             parsed = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         return fallback
     if not isinstance(parsed, dict):
         return fallback
