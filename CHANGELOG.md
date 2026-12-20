@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2026-12-20
+
+### Fixed
+- **Sandbox Command Safety-Flagged Confirmation Cards (`card_matcher.py`)**: Recognize Gemini.app `"运行命令"` / `"Run command"` confirmation cards flagged with `"This action has been flagged as potentially unsafe."` / `"请审核你认为可能敏感的操作和信息"` inside Mac-bound conversations (where Web RPC must not intervene to avoid disconnecting the Mac link) so `require_local_context=True` approves them reliably instead of skipping with `missing_local_machine_context`.
+
 ## [0.1.10] - 2026-12-20
 
 ### Fixed

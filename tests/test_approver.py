@@ -594,6 +594,23 @@ def test_local_app_blender_and_folder_skip_cards_approve_while_questions_stay_sk
         multi_q, "s4", prefer_persistent_allow=True, approve_all_buttons=True, skip_questions=True
     ) is None
 
+    # Real sandbox "运行命令" card flagged as potentially unsafe inside a Mac-bound conversation
+    sandbox_cmd_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [27] AXButton (“洪荒项目策划案评估”，需要注意) [id=sidebar.conversation.c_hh actions=press]\n'
+        "  - AXGroup (正在等待输入)\n"
+        '    - AXStaticText = "运行命令 · 允许"\n'
+        "    - AXGroup (运行命令)\n"
+        '      - AXStaticText = "This action has been flagged as potentially unsafe."\n'
+        '      - AXStaticText = "命令"\n'
+        '      - AXStaticText = "请审核你认为可能敏感的操作和信息。了解相关风险"\n'
+        "      - [70] AXButton (不允许) [id=tab_stop_不允许 actions=press]\n"
+        "      - [71] AXButton (允许) [id=tab_stop_允许 actions=press]\n"
+    )
+    assert find_local_approval_button(
+        sandbox_cmd_tree, "s5", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s5:71", "允许")
+
 
 def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     class QueryEnforcingBackend:

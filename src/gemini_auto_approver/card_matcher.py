@@ -11,8 +11,11 @@ LOCAL_MACHINE_CARD_RE = re.compile(
     r"(?:take actions )?in this app\b|"
     r"allow gemini to (?:use|access|search|run)\b|"
     r"allow access to (?:the following )?(?:folder|directory|files?)\b|"
+    r"flagged as potentially unsafe|"
+    r"review actions and information|"
     r"在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上|在本地|"
-    r"在此应用上(?:执行操作)?|要允许\s*Gemini\s*使用|允许访问以下文件夹",
+    r"在此应用上(?:执行操作)?|要允许\s*Gemini\s*使用|允许访问以下文件夹|"
+    r"请审核(?:你|您)认为可能敏感的操作|标记为可能不安全",
     re.IGNORECASE,
 )
 AX_BUTTON_LINE_RE = re.compile(
@@ -114,7 +117,9 @@ APPROVAL_QUERY = (
 COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 LOCAL_QUERY_TERMS = (
     "on your|on this|in this app|Allow Gemini|Allow access|"
-    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|关联文件夹|搜索文件夹|跳过|Skip"
+    "flagged as potentially unsafe|review actions and information|"
+    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|关联文件夹|搜索文件夹|"
+    "请审核|可能敏感的操作|可能不安全|跳过|Skip"
 )
 LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"
 ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
