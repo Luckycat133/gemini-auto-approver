@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Native macOS AX traversal & cleanup (`macos_ax.py`)**: Enforce `_MAX_AX_DEPTH = 48` and visited-element cycle/cap guards in `get_window_state()`, add explicit `ctypes` `argtypes`/`restype` declarations, and drain queued `CFRef` handles on exception paths.
+- **`cua-driver` transport hardening (`cua_driver.py`)**: Enforce `shell=False`, explicit positive `timeout`, and bounded stdout size handling alongside malformed-JSON and `TimeoutExpired` recovery.
+- **CI workflow (`ci.yml`)**: Trigger push CI on `refactor/*` branches.
+
 ## [0.1.9] - 2026-12-19
 
 ### Fixed

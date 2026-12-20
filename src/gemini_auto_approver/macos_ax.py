@@ -25,6 +25,7 @@ _K_CF_STRING_ENCODING_UTF8 = 0x08000100
 _K_AX_VALUE_CGSIZE_TYPE = 2
 _MAX_SNAPSHOTS = 4
 _DEFAULT_MAX_ELEMENTS = 2000
+_MAX_AX_DEPTH = 48
 _DEFAULT_TIMEOUT_MS = 20000
 _MAX_OUTLINE_FALLBACK_ROWS = 48
 _MAX_CONVERSATION_TAIL_CHILDREN = 16
@@ -71,8 +72,11 @@ class NativeAXRuntime:
         self._cf.CFStringGetCString.restype = c_bool
         self._cf.CFGetTypeID.argtypes = [c_void_p]
         self._cf.CFGetTypeID.restype = c_int64
+        self._cf.CFStringGetTypeID.argtypes = []
         self._cf.CFStringGetTypeID.restype = c_int64
+        self._cf.CFArrayGetTypeID.argtypes = []
         self._cf.CFArrayGetTypeID.restype = c_int64
+        self._cf.CFBooleanGetTypeID.argtypes = []
         self._cf.CFBooleanGetTypeID.restype = c_int64
         self._cf.CFBooleanGetValue.argtypes = [c_void_p]
         self._cf.CFBooleanGetValue.restype = c_bool
@@ -83,7 +87,9 @@ class NativeAXRuntime:
         self._cf.CFRetain.argtypes = [c_void_p]
         self._cf.CFRetain.restype = c_void_p
         self._cf.CFRelease.argtypes = [c_void_p]
+        self._cf.CFRelease.restype = None
 
+        self._asvc.AXIsProcessTrusted.argtypes = []
         self._asvc.AXIsProcessTrusted.restype = c_bool
         self._asvc.AXUIElementCreateApplication.argtypes = [c_int32]
         self._asvc.AXUIElementCreateApplication.restype = c_void_p
@@ -362,12 +368,15 @@ class NativeAXRuntime:
             self._release(app_ref)
 
         retained_elements: dict[int, int] = {}
-        queue: deque[tuple[int, tuple[str, ...], str]] = deque([(root, (), "")])
+        queue: deque[tuple[int, tuple[str, ...], str, int]] = deque([(root, (), "", 0)])
+        visited_elements: set[int] = set()
         lines: list[str] = []
         visited = 0
         row_idx = 0
         truncated = False
+        depth_capped = False
         last_groups: tuple[str, ...] = ()
+        element_cap = max(1, int(max_elements))
 
         def append_context(groups: tuple[str, ...], line: str) -> None:
             nonlocal last_groups
@@ -383,11 +392,16 @@ class NativeAXRuntime:
             arr_ref: int,
             groups: tuple[str, ...],
             parent_role: str,
+            depth: int,
             *,
             reverse: bool = False,
             tail_limit: int | None = None,
             head_limit: int | None = None,
         ) -> None:
+            nonlocal depth_capped
+            if depth >= _MAX_AX_DEPTH:
+                depth_capped = True
+                return
             if int(self._cf.CFGetTypeID(c_void_p(arr_ref))) != self._cf_arr_tid:
                 return
             child_count = int(self._cf.CFArrayGetCount(c_void_p(arr_ref)))
@@ -402,15 +416,19 @@ class NativeAXRuntime:
             indices = range(stop - 1, start - 1, -1) if reverse else range(start, stop)
             for cidx in indices:
                 child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), cidx) or 0)
-                if child:
+                if child and child not in visited_elements:
                     self._retain(child)
-                    queue.append((child, groups, parent_role))
+                    queue.append((child, groups, parent_role, depth + 1))
 
         try:
             win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
             lines.append(f'- [0] AXWindow "{win_title}"')
-            while queue and visited < max_elements and time.monotonic() < deadline:
-                cur, groups, parent_role = queue.popleft()
+            while queue and visited < element_cap and time.monotonic() < deadline:
+                cur, groups, parent_role, depth = queue.popleft()
+                if cur in visited_elements:
+                    self._release(cur)
+                    continue
+                visited_elements.add(cur)
                 visited += 1
                 keep_cur = False
                 try:
@@ -487,7 +505,7 @@ class NativeAXRuntime:
                                     int(self._cf.CFGetTypeID(c_void_p(vis_ref))) == self._cf_arr_tid
                                     and int(self._cf.CFArrayGetCount(c_void_p(vis_ref))) > 0
                                 ):
-                                    enqueue_array(vis_ref, groups, role)
+                                    enqueue_array(vis_ref, groups, role, depth)
                                     continue
                             finally:
                                 self._release(vis_ref)
@@ -498,6 +516,7 @@ class NativeAXRuntime:
                                     children_ref,
                                     groups,
                                     role,
+                                    depth,
                                     head_limit=_MAX_OUTLINE_FALLBACK_ROWS,
                                 )
                             finally:
@@ -509,17 +528,18 @@ class NativeAXRuntime:
                         try:
                             if role == "AXSplitGroup":
                                 # Inspect conversation pane before sidebar.
-                                enqueue_array(children_ref, groups, role, reverse=True)
+                                enqueue_array(children_ref, groups, role, depth, reverse=True)
                             elif role == "AXGroup" and parent_role == "AXScrollArea":
                                 # Active confirmation cards sit at the tail of long conversations.
                                 enqueue_array(
                                     children_ref,
                                     groups,
                                     role,
+                                    depth,
                                     tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
                                 )
                             else:
-                                enqueue_array(children_ref, groups, role)
+                                enqueue_array(children_ref, groups, role, depth)
                         finally:
                             self._release(children_ref)
                 finally:
@@ -529,9 +549,11 @@ class NativeAXRuntime:
             for elem in retained_elements.values():
                 self._release(elem)
             retained_elements.clear()
+            while queue:
+                self._release(queue.popleft()[0])
             raise
         finally:
-            truncated = bool(queue)
+            truncated = bool(queue) or depth_capped
             while queue:
                 self._release(queue.popleft()[0])
 
