@@ -144,6 +144,10 @@ def load_json_safe(
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
             parsed = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
         return fallback
     if not isinstance(parsed, dict):
         return fallback

@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import stat
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,7 +15,13 @@ from typing import Any
 
 from . import __version__
 from .approver import AXBackend, MacGeminiApprover
-from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
+from .approver_state import (
+    ApproverConfig,
+    ScanResult,
+    SymlinkSecurityError,
+    WatchWarningThrottler,
+    _reject_ancestor_symlinks,
+)
 from .card_matcher import normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
@@ -102,12 +109,29 @@ def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = 
 
 
 def load_config_file(path: Path | None) -> dict[str, Any]:
-    """Load optional JSON configuration file."""
+    """Load optional JSON configuration file with strict error reporting and symlink checks."""
     if path is None:
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    target = Path(path)
+    _reject_ancestor_symlinks(target.parent)
+    if target.is_symlink():
+        raise SymlinkSecurityError(f"Refusing to load symlinked config file: {target}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Config path is not a regular file: {target}")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
     if not isinstance(data, dict):
-        raise ValueError(f"Expected JSON object in config file: {path}")
+        raise ValueError(f"Expected JSON object in config file: {target}")
     return data
 
 
