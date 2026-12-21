@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.11"
+__version__ = "0.1.12"
 
+from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver import (
     ApprovalAction,
     ApproverConfig,
@@ -32,6 +33,8 @@ __all__ = [
     "AXBackend",
     "ApprovalAction",
     "ApproverConfig",
+    "GeminiAppHealthMonitor",
+    "HealthCheckResult",
     "MacGeminiApprover",
     "NativeAXBackend",
     "NativeAXRuntime",

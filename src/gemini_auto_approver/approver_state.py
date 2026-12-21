@@ -38,6 +38,7 @@ class ApproverConfig:
     prefer_persistent_allow: bool = False
     approve_all_buttons: bool = False
     skip_questions: bool = True
+    auto_heal_irpc: bool = True
     extra_always_allow: tuple[str, ...] = ()
     extra_conversation_allow: tuple[str, ...] = ()
     extra_allow: tuple[str, ...] = ()

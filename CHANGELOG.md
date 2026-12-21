@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12] - 2026-12-21
+
+### Added
+- **Automatic Gemini.app iRPC Self-Heal Watchdog (`app_health.py`, `cli.py`)**: During `gemini-auto-approve watch`, periodically inspect the tail of `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log` (once per 60s, enabled by default via `auto_heal_irpc` / `--auto-heal-irpc`). When `Gemini.app`'s internal iRPC transport permanently wedges on `domain=com.google.iRPC.Error code=14` (`RegisterDevice failed` ≥2× or repeated `code=14` over ≥2 min with no subsequent `Device registered successfully`), automatically quit and relaunch `Gemini.app` in the background (`open -g -b com.google.GeminiMacOS`) while gating on: (1) `Gemini.app` not frontmost, (2) host network online, and (3) 30-minute cooldown. Also surfaces `Gemini.app iRPC health` in `gemini-auto-approve doctor`.
+
 ## [0.1.11] - 2026-12-20
 
 ### Fixed
