@@ -9,12 +9,11 @@ LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|"
     r"on this (?:machine|computer|device|mac)\b|"
     r"(?:take actions )?in this app\b|"
-    r"allow gemini to (?:use|access|search|run)\b|"
     r"allow access to (?:the following )?(?:folder|directory|files?)\b|"
     r"flagged as potentially unsafe|"
     r"review actions and information|"
     r"在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上|在本地|"
-    r"在此应用上(?:执行操作)?|要允许\s*Gemini\s*使用|允许访问以下文件夹|"
+    r"在此应用上(?:执行操作)?|允许访问以下文件夹|"
     r"请审核(?:你|您)认为可能敏感的操作|标记为可能不安全",
     re.IGNORECASE,
 )
