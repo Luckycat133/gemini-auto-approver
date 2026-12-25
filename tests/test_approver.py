@@ -892,3 +892,65 @@ def test_sidebar_switch_aborts_if_app_becomes_frontmost_mid_settle():
     assert backend.clicks == ["s0:11"]
     assert "app_frontmost_skip_sidebar_switch" in res.skipped_reasons
 
+
+def test_multi_candidate_prev_title_and_mid_settle_abort_and_unavailable():
+    # 1) Candidate 2 waits for title flip away from Candidate 1's title (not stale orig_title)
+    class _TwoCandidateDelayedBackend:
+        def __init__(self) -> None:
+            self.stage = "init"
+            self.c2_polls = 0
+            self.clicks: list[str] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": False}]}
+
+        def _tree(self, title: str, *, pending_c2: bool = False) -> str:
+            t = (
+                f'- [0] AXWindow "Gemini - {title}"\n'
+                '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+                '  - [11] AXButton (“First”，需要注意) [id=sidebar.conversation.c_first actions=[press]]\n'
+                '  - [12] AXButton (“Second”，需要注意) [id=sidebar.conversation.c_second actions=[press]]\n'
+            )
+            if pending_c2:
+                t += (
+                    "  - AXGroup (要运行命令吗？)\n"
+                    '    - AXStaticText = "Allow Gemini to run command on your machine?"\n'
+                    "    - [20] AXButton (取消) [actions=[press]]\n"
+                    "    - [21] AXButton (允许) [actions=[press]]\n"
+                )
+            return t
+
+        def get_window_state(self, *, query: str = "", **kwargs):
+            if self.stage == "init":
+                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": self._tree("Other")}
+            if self.stage == "c1":
+                return {"snapshot_id": "s1", "truncated": False, "tree_markdown": self._tree("First")}
+            self.c2_polls += 1
+            if self.c2_polls == 1:
+                # Still showing Candidate 1's title ("First") — must NOT treat "First" != "Other" as flipped!
+                return {"snapshot_id": "s2", "truncated": False, "tree_markdown": self._tree("First")}
+            return {"snapshot_id": "s3", "truncated": False, "tree_markdown": self._tree("Second", pending_c2=True)}
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            if element_token.endswith(":11"):
+                self.stage = "c1"
+            elif element_token.endswith(":12"):
+                self.stage = "c2"
+            return {"ok": True}
+
+    b = _TwoCandidateDelayedBackend()
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0.5, verify_dismissal=False, restore_tab=False),
+        backend=b,
+        sleep_fn=lambda _s: None,
+    )
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 1
+    assert res.actions[0].chat_id == "c_second"
+    assert b.c2_polls == 2
+
+

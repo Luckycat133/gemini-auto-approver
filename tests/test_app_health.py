@@ -170,3 +170,23 @@ def test_default_is_process_running_catches_timeout_expired(monkeypatch):
     monkeypatch.setattr(app_health.subprocess, "run", _raise_timeout)
     assert app_health._default_is_process_running("Gemini") is False
     assert app_health._default_is_process_running("Gemini", on_error_return=True) is True
+
+
+def test_default_restart_gemini_app_still_sends_pkill_on_pgrep_timeout(monkeypatch):
+    import subprocess
+
+    from gemini_auto_approver import app_health
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd, *args, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["pgrep", "-x"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(app_health.subprocess, "run", _fake_run)
+    ok = app_health.default_restart_gemini_app(sleep_fn=lambda _s: None)
+    assert ok is True
+    assert any(c[:3] == ["pkill", "-TERM", "-x"] for c in calls)
+
