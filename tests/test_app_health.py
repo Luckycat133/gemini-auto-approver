@@ -169,3 +169,4 @@ def test_default_is_process_running_catches_timeout_expired(monkeypatch):
 
     monkeypatch.setattr(app_health.subprocess, "run", _raise_timeout)
     assert app_health._default_is_process_running("Gemini") is False
+    assert app_health._default_is_process_running("Gemini", on_error_return=True) is True

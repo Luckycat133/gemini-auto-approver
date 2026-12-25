@@ -469,9 +469,13 @@ class MacGeminiApprover:
                         result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
                         continue
 
+                    prev_title: str | None = orig_title
                     for idx, (row, cid) in enumerate(candidates):
                         token = f"{snap}:{row}"
                         if idx > 0:
+                            if self._is_frontmost(pid):
+                                result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
+                                break
                             ref_snap, ref_tree, _partial = self._query_window(pid, wid, cid)
                             if not ref_snap or not ref_tree:
                                 continue
@@ -495,13 +499,20 @@ class MacGeminiApprover:
                         sub_title: str | None = None
                         found_sub: tuple[str, str] | None = None
                         saw_title_flip = False
+                        any_window_state = False
+                        aborted_frontmost = False
 
                         for attempt in range(max_settle_attempts):
                             if attempt > 0:
+                                if self._is_frontmost(pid):
+                                    result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
+                                    aborted_frontmost = True
+                                    break
                                 self._sleep(settle_retry_delay)
                             sub_snap, sub_tree, sub_truncated = self._query_window(pid, wid, query)
                             if sub_snap is None or sub_tree is None:
                                 continue
+                            any_window_state = True
                             sub_title = extract_window_conversation_title(sub_tree)
                             attempt_skips: list[str] = []
                             found_sub = self._match_button(
@@ -513,7 +524,7 @@ class MacGeminiApprover:
                             )
                             if found_sub is not None:
                                 break
-                            title_changed = bool(sub_title and sub_title != orig_title)
+                            title_changed = bool(sub_title and prev_title is not None and sub_title != prev_title)
                             # If Gemini.app is busy rendering a long chat, wait for the window title
                             # to flip plus one extra tick so SwiftUI finishes mounting the card.
                             if attempt + 1 < max_settle_attempts:
@@ -525,8 +536,17 @@ class MacGeminiApprover:
                             result.skipped_reasons.extend(attempt_skips)
                             break
 
+                        if aborted_frontmost:
+                            break
+                        if sub_title is not None:
+                            prev_title = sub_title
                         if found_sub is None or sub_snap is None or sub_tree is None:
+                            if not any_window_state:
+                                result.skipped_reasons.append("window_state_unavailable")
                             continue
+                        if self._is_frontmost(pid):
+                            result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
+                            break
                         action = self._execute_approval(
                             pid=pid,
                             wid=wid,

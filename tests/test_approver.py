@@ -843,3 +843,52 @@ def test_sidebar_switch_waits_for_delayed_chat_render_and_approves():
     assert res.actions[0].button_label == "允许"
     assert backend.clicks == ["s0:11", "s3:21"]
     assert len(sleeps) == 3
+
+
+def test_sidebar_switch_aborts_if_app_becomes_frontmost_mid_settle():
+    class _FocusStealBackend:
+        def __init__(self) -> None:
+            self.active = False
+            self.clicks: list[str] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": self.active}]}
+
+        def get_window_state(self, **kwargs):
+            if not self.clicks:
+                tree = (
+                    '- [0] AXWindow "Gemini - Other"\n'
+                    '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+                    '  - [11] AXButton (“Target”，需要注意) [id=sidebar.conversation.c_target actions=[press]]\n'
+                )
+                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": tree}
+            # User focuses Gemini.app while settle polling is running
+            self.active = True
+            tree = (
+                '- [0] AXWindow "Gemini - Target"\n'
+                '  - [11] AXButton (“Target”，需要注意) [id=sidebar.conversation.c_target actions=[press]]\n'
+                "  - AXGroup (要运行命令吗？)\n"
+                '    - AXStaticText = "Allow Gemini to run command on your machine?"\n'
+                "    - [20] AXButton (取消) [actions=[press]]\n"
+                "    - [21] AXButton (允许) [actions=[press]]\n"
+            )
+            return {"snapshot_id": "s1", "truncated": False, "tree_markdown": tree}
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            return {"ok": True}
+
+    backend = _FocusStealBackend()
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0, restore_tab=False),
+        backend=backend,
+        sleep_fn=lambda _s: None,
+    )
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 0
+    assert backend.clicks == ["s0:11"]
+    assert "app_frontmost_skip_sidebar_switch" in res.skipped_reasons
+

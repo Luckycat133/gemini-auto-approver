@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -416,8 +417,8 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 try:
                     hr: HealthCheckResult = health_monitor.maybe_heal()
                 except Exception as exc:
-                    if not args.as_json:
-                        print(f"[{_timestamp()}] AUTO-HEAL WARNING: health check failed ({exc})", flush=True)
+                    msg = f"[{_timestamp()}] AUTO-HEAL WARNING: health check failed ({exc})"
+                    print(msg, file=sys.stderr if args.as_json else sys.stdout, flush=True)
                     return
                 if hr.status in {"restarted", "restart_failed"}:
                     if not args.as_json:

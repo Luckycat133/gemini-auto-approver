@@ -85,7 +85,9 @@ def default_network_online(host: str = "gemini.google.com", port: int = 443, tim
         return False
 
 
-def _default_is_process_running(process_name: str = "Gemini") -> bool:
+def _default_is_process_running(
+    process_name: str = "Gemini", *, on_error_return: bool = False
+) -> bool:
     try:
         proc = subprocess.run(
             ["pgrep", "-x", process_name],
@@ -96,7 +98,7 @@ def _default_is_process_running(process_name: str = "Gemini") -> bool:
         )
         return proc.returncode == 0
     except (OSError, subprocess.SubprocessError):
-        return False
+        return on_error_return
 
 
 def default_restart_gemini_app(
@@ -118,11 +120,11 @@ def default_restart_gemini_app(
         pass
 
     for _ in range(10):
-        if not _default_is_process_running(process_name):
+        if not _default_is_process_running(process_name, on_error_return=True):
             break
         sleep_fn(0.5)
 
-    if _default_is_process_running(process_name):
+    if _default_is_process_running(process_name, on_error_return=True):
         try:
             subprocess.run(
                 ["pkill", "-TERM", "-x", process_name],
