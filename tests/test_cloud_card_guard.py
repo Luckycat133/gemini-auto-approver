@@ -20,7 +20,12 @@ def test_cloud_mcp_cards_are_not_misclassified_as_local_machine_cards() -> None:
         '    - [21] AXButton "允许一次" [actions=press]\n'
         '    - [22] AXButton "不允许" [actions=press]\n'
     )
-    assert find_local_approval_button(cloud_tree, "s_cloud", prefer_persistent_allow=True, approve_all_buttons=True) is None
+    assert (
+        find_local_approval_button(
+            cloud_tree, "s_cloud", prefer_persistent_allow=True, approve_all_buttons=True
+        )
+        is None
+    )
 
 
 def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_tail_is_blocked() -> None:
