@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import stat
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,7 +15,14 @@ from typing import Any
 
 from . import __version__
 from .approver import AXBackend, MacGeminiApprover
-from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
+from .approver_state import (
+    DEFAULT_MAX_STATE_BYTES,
+    ApproverConfig,
+    ScanResult,
+    SymlinkSecurityError,
+    WatchWarningThrottler,
+    _reject_ancestor_symlinks,
+)
 from .card_matcher import normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
@@ -101,13 +109,34 @@ def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = 
     return app_name, bundle_id
 
 
-def load_config_file(path: Path | None) -> dict[str, Any]:
-    """Load optional JSON configuration file."""
+def load_config_file(path: Path | None, *, max_bytes: int = DEFAULT_MAX_STATE_BYTES) -> dict[str, Any]:
+    """Load optional JSON configuration file with strict error reporting and symlink checks."""
     if path is None:
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    target = Path(path)
+    _reject_ancestor_symlinks(target.parent)
+    if target.is_symlink():
+        raise SymlinkSecurityError(f"Refusing to load symlinked config file: {target}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Config path is not a regular file: {target}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Config file exceeds max size ({max_bytes} bytes): {target}")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            data = json.load(handle)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
     if not isinstance(data, dict):
-        raise ValueError(f"Expected JSON object in config file: {path}")
+        raise ValueError(f"Expected JSON object in config file: {target}")
     return data
 
 
@@ -285,7 +314,11 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
         restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
         allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
         require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
-        verify_dismissal=not bool(args.no_verify) and bool(cfg.get("verify_dismissal", True)),
+        verify_dismissal=(
+            False
+            if args.no_verify
+            else _bool(getattr(args, "verify_dismissal", None), "verify_dismissal", True)
+        ),
         switch_delay_seconds=_parse_float(cfg.get("switch_delay_seconds"), 0.8, minimum=0.0),
         verify_delay_seconds=_parse_float(cfg.get("verify_delay_seconds"), 0.8, minimum=0.0),
         timeout_ms=_parse_int(cfg.get("timeout_ms"), 20000, minimum=1),

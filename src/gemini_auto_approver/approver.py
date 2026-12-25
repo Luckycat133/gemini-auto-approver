@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -49,8 +50,6 @@ from .card_matcher import (
 from .macos_ax import run_native_ax_tool
 
 logger = logging.getLogger(__name__)
-
-_normalize_label_set = normalize_label_set
 
 __all__ = [
     "AFFIRM_PRIORITY",
@@ -212,9 +211,6 @@ class MacGeminiApprover:
             "ignore_labels": normalize_label_set(self.config.ignore_labels),
         }
 
-    def _local_label_kwargs(self) -> dict[str, Any]:
-        return self._extra_label_kwargs()
-
     def _build_window_query(self, *, include_local: bool, include_sidebar: bool = True) -> str:
         if self.config.approve_all_buttons or self.config.prefer_persistent_allow:
             base = f"{ALL_BUTTONS_QUERY}|on your|在你|在您|在本机上" if include_local else ALL_BUTTONS_QUERY
@@ -247,6 +243,31 @@ class MacGeminiApprover:
             )
         )
 
+    def _query_and_match(
+        self,
+        pid: int,
+        wid: int,
+        query: str,
+        *,
+        target_chat_id: str | None,
+        skipped_reasons: list[str],
+    ) -> tuple[str | None, str | None, bool, tuple[str, str] | None]:
+        snap, tree, truncated = self._query_window(pid, wid, query)
+        if snap is None or tree is None:
+            skipped_reasons.append("window_state_unavailable")
+            return None, None, truncated, None
+        if truncated:
+            skipped_reasons.append("tree_truncated")
+            return snap, tree, True, None
+        found = self._match_button(
+            tree,
+            snap,
+            target_chat_id=target_chat_id,
+            truncated=False,
+            skipped_reasons=skipped_reasons,
+        )
+        return snap, tree, False, found
+
     def _match_button(
         self,
         tree: str,
@@ -272,7 +293,7 @@ class MacGeminiApprover:
                 allow_delete_group=self.config.allow_delete_group,
                 prefer_conversation_allow=prefer,
                 target_chat_id=target_chat_id,
-                **self._local_label_kwargs(),
+                **self._extra_label_kwargs(),
             )
             if (
                 found is None
@@ -352,7 +373,8 @@ class MacGeminiApprover:
                         v_snap,
                         allow_delete_group=self.config.allow_delete_group,
                         prefer_conversation_allow=self.config.prefer_conversation_allow,
-                        **self._local_label_kwargs(),
+                        target_chat_id=chat_id,
+                        **self._extra_label_kwargs(),
                     )
                 else:
                     still_present = find_approval_button(
@@ -403,8 +425,14 @@ class MacGeminiApprover:
                 if not isinstance(win, dict) or win.get("layer") != 0:
                     continue
                 bounds = win.get("bounds")
-                if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
-                    continue
+                if isinstance(bounds, dict):
+                    raw_width = bounds.get("width")
+                    try:
+                        width = float(raw_width) if raw_width is not None else 0.0
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(width) or width < 300:
+                        continue
                 pid, wid = win.get("pid"), win.get("window_id")
                 if not isinstance(pid, int) or not isinstance(wid, int):
                     continue

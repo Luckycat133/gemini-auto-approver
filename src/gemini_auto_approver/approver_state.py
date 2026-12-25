@@ -22,7 +22,6 @@ STALL_SKIP_REASONS = frozenset(
         "ax_unavailable_or_no_windows",
     }
 )
-DEFAULT_MAX_THROTTLE_ENTRIES = 256
 DEFAULT_MAX_DEDUP_ENTRIES = 1024
 DEFAULT_MAX_STATE_BYTES = 2_097_152
 _SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})
@@ -68,7 +67,11 @@ def save_json_atomic(
     _reject_ancestor_symlinks(parent)
     _reject_symlink(target)
     try:
-        os.chmod(parent, 0o700)
+        dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.fchmod(dir_fd, 0o700)
+        finally:
+            os.close(dir_fd)
     except OSError:
         pass
 
@@ -142,8 +145,14 @@ def load_json_safe(
         if st.st_size > max_bytes:
             return fallback
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
             parsed = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         return fallback
     if not isinstance(parsed, dict):
         return fallback

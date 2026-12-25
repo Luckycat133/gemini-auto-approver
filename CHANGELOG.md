@@ -8,9 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Native AX retain & config parity (`macos_ax.py`, `cli.py`, `cua_driver.py`)**: Add `NativeAXRuntime._retain()`, preserve `verify_dismissal` from config files, and harden `subprocess.run` fallback handling.
+
+## [0.1.10] - 2026-12-21
+
+### Fixed
 - **Native macOS AX traversal & cleanup (`macos_ax.py`)**: Enforce `_MAX_AX_DEPTH = 48` and visited-element cycle/cap guards in `get_window_state()`, add explicit `ctypes` `argtypes`/`restype` declarations, and drain queued `CFRef` handles on exception paths.
 - **`cua-driver` transport hardening (`cua_driver.py`)**: Enforce `shell=False`, explicit positive `timeout`, and bounded stdout size handling alongside malformed-JSON and `TimeoutExpired` recovery.
-- **CI workflow (`ci.yml`)**: Trigger push CI on `refactor/*` branches.
+- **CI workflow (`ci.yml`)**: Trigger push CI on `refactor/*` branches and expand the Python test matrix to `3.11`–`3.14` to match `pyproject.toml`.
 
 ## [0.1.9] - 2026-12-19
 
