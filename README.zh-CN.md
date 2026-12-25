@@ -1,6 +1,6 @@
 # gemini-auto-approver
 
-[English](README.md) · **简体中文**
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
 > [!NOTE]
 > **非官方纯本地 macOS 工具：** 与 Google 无关，通过 macOS 辅助功能（`AXUIElement`）在本机自动处理 `Gemini.app` 本地确认卡片，100% 本地运行、零遥测；请在了解风险并遵守相关服务条款的前提下按需使用。

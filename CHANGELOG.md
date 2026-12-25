@@ -8,8 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.13] - 2026-12-25
 
 ### Fixed
-- **Delayed Sidebar Conversation Render Settle (`approver.py`)**: After switching to a red-flagged (`需要注意` / `needs attention`) sidebar conversation in background, poll up to 4 bounded settle ticks when `Gemini.app` is slow to flip the window title or mount the action card into the Accessibility tree, instead of giving up after a single 0.8s read and immediately restoring the previous tab.
-- **Watchdog `pgrep` Timeout Resilience (`app_health.py`, `cli.py`)**: Catch `subprocess.SubprocessError` (including `TimeoutExpired`) in `_default_is_process_running` (with 5s timeout) and guard `health_monitor.maybe_heal()` inside `watch` so a transient `pgrep` slowdown never crashes the watcher daemon.
+- **Delayed Sidebar Conversation Render Settle (`approver.py`)**: After switching to a red-flagged (`需要注意` / `needs attention`) sidebar conversation in background, poll up to 4 bounded settle ticks with `prev_title` tracking across multiple candidates when `Gemini.app` is slow to flip the window title or mount the action card into the Accessibility tree, and re-check `_is_frontmost(pid)` before every switch, settle retry, and approval click so focus is never stolen from an active user.
+- **Watchdog `pgrep` Timeout & Restart Safety (`app_health.py`, `cli.py`)**: Catch `(OSError, subprocess.SubprocessError)` (including `TimeoutExpired`) in `_default_is_process_running` (with 5s timeout) using `on_error_return=True` during `default_restart_gemini_app` (and `False` on health checks), and guard `health_monitor.maybe_heal()` inside `watch`.
+- **JSON Mode Watchdog Logging (`cli.py`)**: Route non-JSON/watchdog warnings to `sys.stderr` under `--json` mode so stdout JSONL streams stay valid.
+- **Local Context Enforcement (`approver.py`, `card_matcher.py`)**: Preserve strict `require_local_context` checks on scheduled/unparsed Mac task cards so non-local or ambiguous cards are not auto-approved.
 
 ## [0.1.12] - 2026-12-21
 
