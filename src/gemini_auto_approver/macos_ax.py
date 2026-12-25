@@ -228,6 +228,54 @@ class NativeAXRuntime:
             self._release(children_ref)
         return " ".join(parts)
 
+    def _ax_card_group_label(self, elem: int) -> str:
+        """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
+        children_ref = self._ax_attr(elem, "AXChildren")
+        if not children_ref:
+            return ""
+        first_text = ""
+        has_button = False
+        try:
+            if int(self._cf.CFGetTypeID(c_void_p(children_ref))) != self._cf_arr_tid:
+                return ""
+            count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
+            if count < 2 or count > 12:
+                return ""
+            for cidx in range(count):
+                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
+                if not child:
+                    continue
+                crole = self._ax_str(child, "AXRole")
+                if crole in {"AXTextArea", "AXOutline", "AXScrollArea", "AXSplitGroup"}:
+                    return ""
+                if crole == "AXButton":
+                    has_button = True
+                elif crole == "AXStaticText" and not first_text:
+                    text = _sanitize_single_line(
+                        self._ax_str(child, "AXValue")
+                        or self._ax_str(child, "AXTitle")
+                        or self._ax_str(child, "AXDescription")
+                    )
+                    if text:
+                        first_text = text[:120]
+                elif crole == "AXGroup" and not has_button:
+                    sub_ref = self._ax_attr(child, "AXChildren")
+                    if sub_ref:
+                        try:
+                            if int(self._cf.CFGetTypeID(c_void_p(sub_ref))) == self._cf_arr_tid:
+                                sub_count = int(self._cf.CFArrayGetCount(c_void_p(sub_ref)))
+                                if 1 <= sub_count <= 6:
+                                    for sidx in range(sub_count):
+                                        sub = int(self._cf.CFArrayGetValueAtIndex(c_void_p(sub_ref), sidx) or 0)
+                                        if sub and self._ax_str(sub, "AXRole") == "AXButton":
+                                            has_button = True
+                                            break
+                        finally:
+                            self._release(sub_ref)
+        finally:
+            self._release(children_ref)
+        return first_text if (first_text and has_button) else ""
+
     def _find_pids_by_bundle_id(self, bundle_id: str) -> list[int]:
         try:
             proc = subprocess.run(
@@ -484,6 +532,8 @@ class NativeAXRuntime:
                         group_label = _sanitize_single_line(
                             self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")
                         )
+                        if not group_label:
+                            group_label = self._ax_card_group_label(cur)
                         lowered = group_label.casefold()
                         safe_group = group_label.replace("(", "[").replace(")", "]")
                         if group_label and ("删除" in group_label or "刪除" in group_label or "delete" in lowered):

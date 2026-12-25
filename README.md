@@ -1,6 +1,6 @@
 # gemini-auto-approver
 
-**English** · [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
 > [!NOTE]
 > **Unofficial local-only macOS utility:** Not affiliated with Google. Automates local `Gemini.app` confirmation cards via macOS Accessibility (`AXUIElement`) strictly on your machine with zero telemetry—use at your own discretion and review Google Terms of Service before automating account actions.

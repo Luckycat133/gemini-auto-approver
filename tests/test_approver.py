@@ -542,6 +542,76 @@ def test_local_mode_skips_question_groups_and_guards_positional_fallback():
     assert find_local_approval_button(noisy_tree, "s2", approve_all_buttons=True) is None
 
 
+def test_local_app_blender_and_folder_skip_cards_approve_while_questions_stay_skipped():
+    # Real Blender local-app permission card (title is "Blender", body says "要允许 Gemini 使用...")
+    blender_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [11] AXButton (“洪荒项目策划案评估”，需要注意) [id=sidebar.conversation.c_hh actions=[press]]\n'
+        "  - AXGroup (Blender)\n"
+        '    - AXStaticText = "要允许 Gemini 使用“blender setup lighting”吗？"\n'
+        '    - AXStaticText = "选择允许 Gemini 在此应用上执行操作，无需再询问。"\n'
+        '    - [20] AXButton "始终允许" [actions=press]\n'
+        '    - [21] AXButton "允许一次" [actions=press]\n'
+        '    - [22] AXButton "不允许" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        blender_tree, "s1", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s1:20", "始终允许")
+
+    # Real folder-access card with ["允许", "跳过"] buttons (must NOT be misclassified as a question!)
+    folder_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        "  - AXGroup (关联文件夹)\n"
+        '    - AXStaticText = "允许访问以下文件夹： /Users/jack/Documents/DevProjects"\n'
+        '    - [30] AXButton "允许" [actions=press]\n'
+        '    - [31] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        folder_tree, "s2", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s2:30", "允许")
+
+    # Flat/unwrapped native AX tail card (no AXGroup wrapper around static text & buttons)
+    flat_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [10] AXButton (更多操作) [actions=press]\n'
+        '  - AXStaticText = "要允许 Gemini 在你的设备上搜索文件和文件夹名称以查找相关文件夹吗？"\n'
+        '  - [40] AXButton "允许" [actions=press]\n'
+        '  - [41] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        flat_tree, "s3", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s3:40", "允许")
+
+    # Multi-option user question with Skip must STILL be skipped!
+    multi_q = (
+        '- [0] AXWindow "Gemini - Q"\n'
+        "  - AXGroup (要允许 Gemini 使用哪种方案？)\n"
+        '    - [50] AXButton "方案 A" [actions=press]\n'
+        '    - [51] AXButton "方案 B" [actions=press]\n'
+        '    - [52] AXButton "跳过" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        multi_q, "s4", prefer_persistent_allow=True, approve_all_buttons=True, skip_questions=True
+    ) is None
+
+    # Real sandbox "运行命令" card flagged as potentially unsafe inside a Mac-bound conversation
+    sandbox_cmd_tree = (
+        '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
+        '  - [27] AXButton (“洪荒项目策划案评估”，需要注意) [id=sidebar.conversation.c_hh actions=press]\n'
+        "  - AXGroup (正在等待输入)\n"
+        '    - AXStaticText = "运行命令 · 允许"\n'
+        "    - AXGroup (运行命令)\n"
+        '      - AXStaticText = "This action has been flagged as potentially unsafe."\n'
+        '      - AXStaticText = "命令"\n'
+        '      - AXStaticText = "请审核你认为可能敏感的操作和信息。了解相关风险"\n'
+        "      - [70] AXButton (不允许) [id=tab_stop_不允许 actions=press]\n"
+        "      - [71] AXButton (允许) [id=tab_stop_允许 actions=press]\n"
+    )
+    assert find_local_approval_button(
+        sandbox_cmd_tree, "s5", prefer_persistent_allow=True, approve_all_buttons=True
+    ) == ("s5:71", "允许")
+
+
 def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     class QueryEnforcingBackend:
         def __init__(self, *, active_chat: str, card_lines: list[str], ineffective: bool = False) -> None:
@@ -755,35 +825,176 @@ def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
     assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
 
 
-def test_destructive_card_rejection_and_zero_width_normalization(tmp_path):
-    from gemini_auto_approver.approver_state import load_json_safe, save_json_atomic
-    from gemini_auto_approver.card_matcher import normalize_label
+def test_sidebar_switch_waits_for_delayed_chat_render_and_approves():
+    """Slow Gemini.app renders (old title on poll 1, empty target on poll 2, card on poll 3) still approve."""
 
-    assert normalize_label("Ａ​ｌｌ﻿ｏｗ  once") == "allow once"
+    class _DelayedRenderBackend:
+        def __init__(self) -> None:
+            self.switched = False
+            self.polls_after_switch = 0
+            self.clicks: list[str] = []
 
-    destructive_tree = (
-        '- [0] AXWindow "Gemini - Ops"\n'
-        "  - AXGroup (Run command?)\n"
-        '    - AXStaticText = "Run rm -rf /tmp/foo on your machine?"\n'
-        "    - [20] AXButton (Cancel) [actions=[press]]\n"
-        "    - [21] AXButton (Allow once) [actions=[press]]\n"
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": False}]}
+
+        def get_window_state(self, **kwargs):
+            if not self.switched:
+                return {
+                    "snapshot_id": "s0",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Other", pending=False),
+                }
+            self.polls_after_switch += 1
+            if self.polls_after_switch == 1:
+                # Poll 1: window title still hasn't flipped
+                return {
+                    "snapshot_id": "s1",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Other", pending=False),
+                }
+            if self.polls_after_switch == 2:
+                # Poll 2: title flipped to Scheduled, but card hasn't mounted yet
+                return {
+                    "snapshot_id": "s2",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Scheduled", pending=False),
+                }
+            # Poll 3: card finally mounted
+            return {
+                "snapshot_id": "s3",
+                "truncated": False,
+                "tree_markdown": _build_tree(title="Scheduled", pending=True),
+            }
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            if element_token.endswith(":11"):
+                self.switched = True
+            return {"ok": True}
+
+    backend = _DelayedRenderBackend()
+    sleeps: list[float] = []
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0.5, verify_dismissal=False, restore_tab=False),
+        backend=backend,
+        sleep_fn=sleeps.append,
     )
-    assert find_approval_button(destructive_tree, "s1") is None
-    assert find_local_approval_button(destructive_tree, "s1") is None
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 1
+    assert res.actions[0].via_sidebar is True
+    assert res.actions[0].button_label == "允许"
+    assert backend.clicks == ["s0:11", "s3:21"]
+    assert len(sleeps) == 3
 
-    force_push_tree = (
-        '- [0] AXWindow "Gemini - Ops"\n'
-        "  - AXGroup (Run command?)\n"
-        '    - AXStaticText = "Run git push --force origin main on your machine?"\n'
-        "    - [20] AXButton (Cancel) [actions=[press]]\n"
-        "    - [21] AXButton (Allow once) [actions=[press]]\n"
+
+def test_sidebar_switch_aborts_if_app_becomes_frontmost_mid_settle():
+    class _FocusStealBackend:
+        def __init__(self) -> None:
+            self.active = False
+            self.clicks: list[str] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": self.active}]}
+
+        def get_window_state(self, **kwargs):
+            if not self.clicks:
+                tree = (
+                    '- [0] AXWindow "Gemini - Other"\n'
+                    '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+                    '  - [11] AXButton (“Target”，需要注意) [id=sidebar.conversation.c_target actions=[press]]\n'
+                )
+                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": tree}
+            # User focuses Gemini.app while settle polling is running
+            self.active = True
+            tree = (
+                '- [0] AXWindow "Gemini - Target"\n'
+                '  - [11] AXButton (“Target”，需要注意) [id=sidebar.conversation.c_target actions=[press]]\n'
+                "  - AXGroup (要运行命令吗？)\n"
+                '    - AXStaticText = "Allow Gemini to run command on your machine?"\n'
+                "    - [20] AXButton (取消) [actions=[press]]\n"
+                "    - [21] AXButton (允许) [actions=[press]]\n"
+            )
+            return {"snapshot_id": "s1", "truncated": False, "tree_markdown": tree}
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            return {"ok": True}
+
+    backend = _FocusStealBackend()
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0, restore_tab=False),
+        backend=backend,
+        sleep_fn=lambda _s: None,
     )
-    assert find_approval_button(force_push_tree, "s2") is None
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 0
+    assert backend.clicks == ["s0:11"]
+    assert "app_frontmost_skip_sidebar_switch" in res.skipped_reasons
 
-    small_limit = tmp_path / "small.json"
-    with pytest.raises(ValueError):
-        save_json_atomic(small_limit, {"blob": "x" * 200}, max_bytes=64)
 
-    large_file = tmp_path / "large.json"
-    large_file.write_text('{"blob": "' + ("y" * 200) + '"}', encoding="utf-8")
-    assert load_json_safe(large_file, default={"fallback": True}, max_bytes=64) == {"fallback": True}
+def test_multi_candidate_prev_title_and_mid_settle_abort_and_unavailable():
+    # 1) Candidate 2 waits for title flip away from Candidate 1's title (not stale orig_title)
+    class _TwoCandidateDelayedBackend:
+        def __init__(self) -> None:
+            self.stage = "init"
+            self.c2_polls = 0
+            self.clicks: list[str] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": False}]}
+
+        def _tree(self, title: str, *, pending_c2: bool = False) -> str:
+            t = (
+                f'- [0] AXWindow "Gemini - {title}"\n'
+                '  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n'
+                '  - [11] AXButton (“First”，需要注意) [id=sidebar.conversation.c_first actions=[press]]\n'
+                '  - [12] AXButton (“Second”，需要注意) [id=sidebar.conversation.c_second actions=[press]]\n'
+            )
+            if pending_c2:
+                t += (
+                    "  - AXGroup (要运行命令吗？)\n"
+                    '    - AXStaticText = "Allow Gemini to run command on your machine?"\n'
+                    "    - [20] AXButton (取消) [actions=[press]]\n"
+                    "    - [21] AXButton (允许) [actions=[press]]\n"
+                )
+            return t
+
+        def get_window_state(self, *, query: str = "", **kwargs):
+            if self.stage == "init":
+                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": self._tree("Other")}
+            if self.stage == "c1":
+                return {"snapshot_id": "s1", "truncated": False, "tree_markdown": self._tree("First")}
+            self.c2_polls += 1
+            if self.c2_polls == 1:
+                # Still showing Candidate 1's title ("First") — must NOT treat "First" != "Other" as flipped!
+                return {"snapshot_id": "s2", "truncated": False, "tree_markdown": self._tree("First")}
+            return {"snapshot_id": "s3", "truncated": False, "tree_markdown": self._tree("Second", pending_c2=True)}
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            if element_token.endswith(":11"):
+                self.stage = "c1"
+            elif element_token.endswith(":12"):
+                self.stage = "c2"
+            return {"ok": True}
+
+    b = _TwoCandidateDelayedBackend()
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0.5, verify_dismissal=False, restore_tab=False),
+        backend=b,
+        sleep_fn=lambda _s: None,
+    )
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 1
+    assert res.actions[0].chat_id == "c_second"
+    assert b.c2_polls == 2
+

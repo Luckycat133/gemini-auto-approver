@@ -10,12 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Native AX retain & config parity (`macos_ax.py`, `cli.py`, `cua_driver.py`)**: Add `NativeAXRuntime._retain()`, preserve `verify_dismissal` from config files, and harden `subprocess.run` fallback handling.
 
-## [0.1.10] - 2026-12-21
+## [0.1.14] - 2026-12-26
 
 ### Fixed
-- **Native macOS AX traversal & cleanup (`macos_ax.py`)**: Enforce `_MAX_AX_DEPTH = 48` and visited-element cycle/cap guards in `get_window_state()`, add explicit `ctypes` `argtypes`/`restype` declarations, and drain queued `CFRef` handles on exception paths.
-- **`cua-driver` transport hardening (`cua_driver.py`)**: Enforce `shell=False`, explicit positive `timeout`, and bounded stdout size handling alongside malformed-JSON and `TimeoutExpired` recovery.
-- **CI workflow (`ci.yml`)**: Trigger push CI on `refactor/*` branches and expand the Python test matrix to `3.11`–`3.14` to match `pyproject.toml`.
+- **Security & Watchdog Hardening (`app_health.py`, `card_matcher.py`, `cli.py`)**: Validate macOS bundle IDs, reject symlinked diagnostic logs, keep destructive card rejection guards, and preserve `pgrep` timeout/restart safety and `irpc_health` reporting.
+
+## [0.1.13] - 2026-12-25
+
+### Fixed
+- **Delayed Sidebar Conversation Render Settle (`approver.py`)**: After switching to a red-flagged (`需要注意` / `needs attention`) sidebar conversation in background, poll up to 4 bounded settle ticks with `prev_title` tracking across multiple candidates when `Gemini.app` is slow to flip the window title or mount the action card into the Accessibility tree, and re-check `_is_frontmost(pid)` before every switch, settle retry, and approval click so focus is never stolen from an active user.
+- **Watchdog `pgrep` Timeout & Restart Safety (`app_health.py`, `cli.py`)**: Catch `(OSError, subprocess.SubprocessError)` (including `TimeoutExpired`) in `_default_is_process_running` (with 5s timeout) using `on_error_return=True` during `default_restart_gemini_app` (and `False` on health checks), and guard `health_monitor.maybe_heal()` inside `watch`.
+- **JSON Mode Watchdog Logging (`cli.py`)**: Route non-JSON/watchdog warnings to `sys.stderr` under `--json` mode so stdout JSONL streams stay valid.
+- **Local Context Enforcement (`approver.py`, `card_matcher.py`)**: Preserve strict `require_local_context` checks on scheduled/unparsed Mac task cards so non-local or ambiguous cards are not auto-approved.
+
+## [0.1.12] - 2026-12-21
+
+### Added
+- **Automatic Gemini.app iRPC Self-Heal Watchdog (`app_health.py`, `cli.py`)**: During `gemini-auto-approve watch`, periodically inspect the tail of `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log` (once per 60s, enabled by default via `auto_heal_irpc` / `--auto-heal-irpc`). When `Gemini.app`'s internal iRPC transport permanently wedges on `domain=com.google.iRPC.Error code=14` (`RegisterDevice failed` ≥2× or repeated `code=14` over ≥2 min with no subsequent `Device registered successfully`), automatically quit and relaunch `Gemini.app` in the background (`open -g -b com.google.GeminiMacOS`) while gating on: (1) `Gemini.app` not frontmost, (2) host network online, and (3) 30-minute cooldown. Also surfaces `Gemini.app iRPC health` in `gemini-auto-approve doctor`.
+
+## [0.1.11] - 2026-12-20
+
+### Fixed
+- **Sandbox Command Safety-Flagged Confirmation Cards (`card_matcher.py`)**: Recognize Gemini.app `"运行命令"` / `"Run command"` confirmation cards flagged with `"This action has been flagged as potentially unsafe."` / `"请审核你认为可能敏感的操作和信息"` inside Mac-bound conversations (where Web RPC must not intervene to avoid disconnecting the Mac link) so `require_local_context=True` approves them reliably instead of skipping with `missing_local_machine_context`.
+
+## [0.1.10] - 2026-12-20
+
+### Fixed
+- **Local App & Folder Permission Card Matching (`card_matcher.py`, `approver.py`)**: Recognize macOS Gemini.app local-app integration cards (e.g., Blender `"要允许 Gemini 使用…"` / `"选择允许 Gemini 在此应用上执行操作"`) and folder access/search cards (`"关联文件夹"` / `"允许访问以下文件夹"` / `"搜索文件夹"`) instead of skipping them with `missing_local_machine_context`, and stop misclassifying 2-button `["允许", "跳过"]` / `["Allow", "Skip"]` permission cards as user questions (multi-option question cards with Skip remain safely skipped).
+- **Native macOS AX Unlabeled SwiftUI Card Containers (`macos_ax.py`, `card_matcher.py`)**: Synthesize concise card group headers from direct `AXStaticText` + `AXButton` children on unlabeled SwiftUI `AXGroup` containers and support flat tail-card fallback so the zero-dependency `native` backend matches all cards consistently with `cua-driver`.
 
 ## [0.1.9] - 2026-12-19
 

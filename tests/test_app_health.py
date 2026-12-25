@@ -86,14 +86,17 @@ def test_persistent_register_device_code14_triggers_background_restart_and_coold
     assert first.register_failures == 2
     assert restarts[0] == 1
 
+    # Within check_interval -> skipped
     clock[0] = 130.0
     assert mon.maybe_heal().status == "skipped"
 
+    # Past check_interval but within cooldown -> cooldown, no second restart
     clock[0] = 200.0
     cooled = mon.maybe_heal()
     assert cooled.status == "cooldown"
     assert restarts[0] == 1
 
+    # Past cooldown -> allowed again
     clock[0] = 2000.0
     again = mon.maybe_heal()
     assert again.status == "restarted"
@@ -164,10 +167,11 @@ def test_process_probe_timeout_bundle_id_validation_and_symlink_log_rejection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def _timeout_run(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired(["pgrep", "-x", "Gemini"], 3.0)
+        raise subprocess.TimeoutExpired(["pgrep", "-x", "Gemini"], 5.0)
 
     monkeypatch.setattr(app_health.subprocess, "run", _timeout_run)
     assert app_health._default_is_process_running("Gemini") is False
+    assert app_health._default_is_process_running("Gemini", on_error_return=True) is True
 
     with pytest.raises(ValueError, match="Invalid macOS bundle identifier"):
         app_health.default_restart_gemini_app('com.google.Gemini" & do shell script "id')
@@ -183,3 +187,18 @@ def test_process_probe_timeout_bundle_id_validation_and_symlink_log_rejection(
     mon = GeminiAppHealthMonitor(log_dir=logs)
     assert mon.inspect_log()[0] is False
     assert mon.inspect_log()[4] == "no_diagnostic_log"
+
+
+def test_default_restart_gemini_app_still_sends_pkill_on_pgrep_timeout(monkeypatch):
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd, *args, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["pgrep", "-x"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=5.0)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(app_health.subprocess, "run", _fake_run)
+    ok = app_health.default_restart_gemini_app(sleep_fn=lambda _s: None)
+    assert ok is True
+    assert any(c[:3] == ["pkill", "-TERM", "-x"] for c in calls)

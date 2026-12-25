@@ -7,6 +7,7 @@ import json
 import math
 import os
 import stat
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver import AXBackend, MacGeminiApprover
 from .approver_state import (
     DEFAULT_MAX_STATE_BYTES,
@@ -241,6 +243,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Polling interval in seconds (default: 3.0, minimum: 0.2).",
     )
+    watch_parser.add_argument(
+        "--auto-heal-irpc",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Automatically restart Gemini.app in background if its iRPC transport wedges on code=14 (default: true).",
+    )
     _add_common_scan_args(watch_parser)
 
     doctor_parser = subparsers.add_parser("doctor", help="Check the selected Accessibility backend and target app.")
@@ -327,6 +335,7 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
         prefer_persistent_allow=_bool(getattr(args, "prefer_persistent_allow", None), "prefer_persistent_allow", False),
         approve_all_buttons=_bool(getattr(args, "approve_all_buttons", None), "approve_all_buttons", False),
         skip_questions=_bool(getattr(args, "skip_questions", None), "skip_questions", True),
+        auto_heal_irpc=_bool(getattr(args, "auto_heal_irpc", None), "auto_heal_irpc", True),
         extra_always_allow=_str_tuple(cfg.get("extra_always_allow")),
         extra_conversation_allow=_str_tuple(cfg.get("extra_conversation_allow")),
         extra_allow=_str_tuple(cfg.get("extra_allow")),
@@ -387,10 +396,24 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 if driver
                 else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
             )
+            if target_app == APP_NAME and target_bundle in (None, BUNDLE_ID):
+                wedged, reg_fail, total_fail, _log_path, reason = GeminiAppHealthMonitor().inspect_log()
+                status["irpc_health"] = {
+                    "wedged": wedged,
+                    "reason": reason,
+                    "register_failures": reg_fail,
+                    "total_failures": total_fail,
+                }
             if args.as_json:
                 _emit_line(json.dumps(status, ensure_ascii=False, indent=2))
             else:
                 _emit_line(_format_doctor_text(status))
+                if "irpc_health" in status:
+                    h = status["irpc_health"]
+                    _emit_line(
+                        f"Gemini.app iRPC health: {'WEDGED' if h['wedged'] else 'OK'} "
+                        f"({h['reason']}, reg_fail={h['register_failures']}, code14={h['total_failures']})"
+                    )
             return 0 if status["ready"] else 1
 
         assert app_config is not None
@@ -417,14 +440,59 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                     f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
                     f"(backend={selected_backend}, interval={interval:.1f}s, "
                     f"prefer_persistent={app_config.prefer_persistent_allow}, "
-                    f"approve_all={app_config.approve_all_buttons})",
+                    f"approve_all={app_config.approve_all_buttons}, "
+                    f"auto_heal_irpc={app_config.auto_heal_irpc})",
                     flush=True,
                 )
             warning_throttler = WatchWarningThrottler(cooldown_seconds=300.0)
+            health_monitor: GeminiAppHealthMonitor | None = None
+            if (
+                app_config.auto_heal_irpc
+                and not app_config.dry_run
+                and app_config.app_name == APP_NAME
+                and app_config.bundle_id in (None, BUNDLE_ID)
+            ):
+                def _is_gemini_frontmost() -> bool:
+                    listed = approver.backend.list_apps(APP_NAME, bundle_id=BUNDLE_ID)
+                    apps = listed.get("apps") if isinstance(listed, dict) else None
+                    if not isinstance(apps, list):
+                        return False
+                    return any(isinstance(a, dict) and a.get("active") is True for a in apps)
+
+                health_monitor = GeminiAppHealthMonitor(is_frontmost_fn=_is_gemini_frontmost)
+            last_heal_defer_log: dict[str, float] = {}
+
+            def _maybe_run_health_check() -> None:
+                if health_monitor is None:
+                    return
+                try:
+                    hr: HealthCheckResult = health_monitor.maybe_heal()
+                except Exception as exc:
+                    msg = f"[{_timestamp()}] AUTO-HEAL WARNING: health check failed ({exc})"
+                    print(msg, file=sys.stderr if args.as_json else sys.stdout, flush=True)
+                    return
+                if hr.status in {"restarted", "restart_failed"}:
+                    if not args.as_json:
+                        verb = "restarted" if hr.restarted else "failed to restart"
+                        print(
+                            f"[{_timestamp()}] AUTO-HEAL: {verb} Gemini.app after persistent iRPC error "
+                            f"({hr.reason}, reg_fail={hr.register_failures}, total_code14={hr.total_failures})",
+                            flush=True,
+                        )
+                elif hr.status in {"deferred_frontmost", "deferred_offline"} and not args.as_json:
+                    now_m = time.monotonic()
+                    if now_m - last_heal_defer_log.get(hr.status, -math.inf) >= 300.0:
+                        last_heal_defer_log[hr.status] = now_m
+                        print(
+                            f"[{_timestamp()}] AUTO-HEAL: Gemini.app iRPC wedged ({hr.reason}), "
+                            f"deferring restart ({hr.status})",
+                            flush=True,
+                        )
 
             def _emit(res: ScanResult) -> None:
                 if args.as_json:
                     _emit_line(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
+                    _maybe_run_health_check()
                     return
                 if res.actions:
                     _emit_line(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
@@ -436,6 +504,7 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                             f"[backend={selected_backend}, windows={res.windows_scanned}]",
                             flush=True,
                         )
+                _maybe_run_health_check()
 
             approver.watch(
                 interval=interval,
