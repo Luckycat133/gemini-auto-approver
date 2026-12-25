@@ -91,11 +91,11 @@ def _default_is_process_running(process_name: str = "Gemini") -> bool:
             ["pgrep", "-x", process_name],
             capture_output=True,
             text=True,
-            timeout=3.0,
+            timeout=5.0,
             check=False,
         )
         return proc.returncode == 0
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.13] - 2026-12-25
+
+### Fixed
+- **Delayed Sidebar Conversation Render Settle (`approver.py`)**: After switching to a red-flagged (`需要注意` / `needs attention`) sidebar conversation in background, poll up to 4 bounded settle ticks when `Gemini.app` is slow to flip the window title or mount the action card into the Accessibility tree, instead of giving up after a single 0.8s read and immediately restoring the previous tab.
+- **Watchdog `pgrep` Timeout Resilience (`app_health.py`, `cli.py`)**: Catch `subprocess.SubprocessError` (including `TimeoutExpired`) in `_default_is_process_running` (with 5s timeout) and guard `health_monitor.maybe_heal()` inside `watch` so a transient `pgrep` slowdown never crashes the watcher daemon.
+
 ## [0.1.12] - 2026-12-21
 
 ### Added

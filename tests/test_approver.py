@@ -778,3 +778,52 @@ def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
     )
     approver_unavail.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
     assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
+
+
+def test_sidebar_switch_waits_for_delayed_chat_render_and_approves():
+    """Slow Gemini.app renders (old title on poll 1, empty target on poll 2, card on poll 3) still approve."""
+
+    class _DelayedRenderBackend:
+        def __init__(self) -> None:
+            self.switched = False
+            self.polls_after_switch = 0
+            self.clicks: list[str] = []
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": False}]}
+
+        def get_window_state(self, **kwargs):
+            if not self.switched:
+                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": _build_tree(title="Other", pending=False)}
+            self.polls_after_switch += 1
+            if self.polls_after_switch == 1:
+                # Poll 1: window title still hasn't flipped
+                return {"snapshot_id": "s1", "truncated": False, "tree_markdown": _build_tree(title="Other", pending=False)}
+            if self.polls_after_switch == 2:
+                # Poll 2: title flipped to Scheduled, but card hasn't mounted yet
+                return {"snapshot_id": "s2", "truncated": False, "tree_markdown": _build_tree(title="Scheduled", pending=False)}
+            # Poll 3: card finally mounted
+            return {"snapshot_id": "s3", "truncated": False, "tree_markdown": _build_tree(title="Scheduled", pending=True)}
+
+        def click(self, element_token: str):
+            self.clicks.append(element_token)
+            if element_token.endswith(":11"):
+                self.switched = True
+            return {"ok": True}
+
+    backend = _DelayedRenderBackend()
+    sleeps: list[float] = []
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0.5, verify_dismissal=False, restore_tab=False),
+        backend=backend,
+        sleep_fn=sleeps.append,
+    )
+    res = approver.scan_and_approve_once()
+    assert res.approved_count == 1
+    assert res.actions[0].via_sidebar is True
+    assert res.actions[0].button_label == "允许"
+    assert backend.clicks == ["s0:11", "s3:21"]
+    assert len(sleeps) == 3

@@ -488,18 +488,44 @@ class MacGeminiApprover:
                         if self.config.switch_delay_seconds > 0:
                             self._sleep(self.config.switch_delay_seconds)
 
-                        sub_snap, sub_tree, sub_truncated = self._query_window(pid, wid, query)
-                        if sub_snap is None or sub_tree is None:
-                            continue
-                        sub_title = extract_window_conversation_title(sub_tree)
-                        found_sub = self._match_button(
-                            sub_tree,
-                            sub_snap,
-                            target_chat_id=cid if use_local else target_chat_id,
-                            truncated=sub_truncated,
-                            skipped_reasons=result.skipped_reasons,
-                        )
-                        if found_sub is None:
+                        max_settle_attempts = 4 if self.config.switch_delay_seconds > 0 else 1
+                        settle_retry_delay = min(0.6, max(0.2, self.config.switch_delay_seconds))
+                        sub_snap: str | None = None
+                        sub_tree: str | None = None
+                        sub_title: str | None = None
+                        found_sub: tuple[str, str] | None = None
+                        saw_title_flip = False
+
+                        for attempt in range(max_settle_attempts):
+                            if attempt > 0:
+                                self._sleep(settle_retry_delay)
+                            sub_snap, sub_tree, sub_truncated = self._query_window(pid, wid, query)
+                            if sub_snap is None or sub_tree is None:
+                                continue
+                            sub_title = extract_window_conversation_title(sub_tree)
+                            attempt_skips: list[str] = []
+                            found_sub = self._match_button(
+                                sub_tree,
+                                sub_snap,
+                                target_chat_id=cid if use_local else target_chat_id,
+                                truncated=sub_truncated,
+                                skipped_reasons=attempt_skips,
+                            )
+                            if found_sub is not None:
+                                break
+                            title_changed = bool(sub_title and sub_title != orig_title)
+                            # If Gemini.app is busy rendering a long chat, wait for the window title
+                            # to flip plus one extra tick so SwiftUI finishes mounting the card.
+                            if attempt + 1 < max_settle_attempts:
+                                if not title_changed:
+                                    continue
+                                if not saw_title_flip:
+                                    saw_title_flip = True
+                                    continue
+                            result.skipped_reasons.extend(attempt_skips)
+                            break
+
+                        if found_sub is None or sub_snap is None or sub_tree is None:
                             continue
                         action = self._execute_approval(
                             pid=pid,

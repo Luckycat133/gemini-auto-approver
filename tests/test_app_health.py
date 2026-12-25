@@ -157,3 +157,14 @@ def test_defers_when_frontmost_or_offline_or_stale(tmp_path: Path) -> None:
     stale_res = stale_mon.maybe_heal(force=True)
     assert stale_res.status == "healthy"
     assert stale_res.reason == "stale_errors_only"
+
+
+def test_default_is_process_running_catches_timeout_expired(monkeypatch):
+    import subprocess
+    from gemini_auto_approver import app_health
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["pgrep", "-x", "Gemini"], timeout=5.0)
+
+    monkeypatch.setattr(app_health.subprocess, "run", _raise_timeout)
+    assert app_health._default_is_process_running("Gemini") is False

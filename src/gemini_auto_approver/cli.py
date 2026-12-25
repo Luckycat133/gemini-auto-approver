@@ -413,7 +413,12 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
             def _maybe_run_health_check() -> None:
                 if health_monitor is None:
                     return
-                hr: HealthCheckResult = health_monitor.maybe_heal()
+                try:
+                    hr: HealthCheckResult = health_monitor.maybe_heal()
+                except Exception as exc:
+                    if not args.as_json:
+                        print(f"[{_timestamp()}] AUTO-HEAL WARNING: health check failed ({exc})", flush=True)
+                    return
                 if hr.status in {"restarted", "restart_failed"}:
                     if not args.as_json:
                         verb = "restarted" if hr.restarted else "failed to restart"
