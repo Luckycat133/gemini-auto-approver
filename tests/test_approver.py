@@ -797,16 +797,32 @@ def test_sidebar_switch_waits_for_delayed_chat_render_and_approves():
 
         def get_window_state(self, **kwargs):
             if not self.switched:
-                return {"snapshot_id": "s0", "truncated": False, "tree_markdown": _build_tree(title="Other", pending=False)}
+                return {
+                    "snapshot_id": "s0",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Other", pending=False),
+                }
             self.polls_after_switch += 1
             if self.polls_after_switch == 1:
                 # Poll 1: window title still hasn't flipped
-                return {"snapshot_id": "s1", "truncated": False, "tree_markdown": _build_tree(title="Other", pending=False)}
+                return {
+                    "snapshot_id": "s1",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Other", pending=False),
+                }
             if self.polls_after_switch == 2:
                 # Poll 2: title flipped to Scheduled, but card hasn't mounted yet
-                return {"snapshot_id": "s2", "truncated": False, "tree_markdown": _build_tree(title="Scheduled", pending=False)}
+                return {
+                    "snapshot_id": "s2",
+                    "truncated": False,
+                    "tree_markdown": _build_tree(title="Scheduled", pending=False),
+                }
             # Poll 3: card finally mounted
-            return {"snapshot_id": "s3", "truncated": False, "tree_markdown": _build_tree(title="Scheduled", pending=True)}
+            return {
+                "snapshot_id": "s3",
+                "truncated": False,
+                "tree_markdown": _build_tree(title="Scheduled", pending=True),
+            }
 
         def click(self, element_token: str):
             self.clicks.append(element_token)

@@ -161,6 +161,7 @@ def test_defers_when_frontmost_or_offline_or_stale(tmp_path: Path) -> None:
 
 def test_default_is_process_running_catches_timeout_expired(monkeypatch):
     import subprocess
+
     from gemini_auto_approver import app_health
 
     def _raise_timeout(*args, **kwargs):
