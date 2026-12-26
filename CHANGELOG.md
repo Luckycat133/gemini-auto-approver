@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.16] - 2026-12-26
+
+### Fixed
+- **Released CF Pointer-Address Reuse (`macos_ax.py`)**: Remove `visited_elements` deduplication on recycled `AXUIElementRef` pointer addresses after `CFRelease`, preventing `get_window_state()` from silently dropping entire window subtrees on live `Gemini.app` while preserving exact `CFRetain`/`CFRelease` hygiene.
+- **Tail-First Long Conversation Traversal (`macos_ax.py`)**: Switch `get_window_state()` from BFS to DFS (`stack.pop()`) with `_MAX_CONVERSATION_TAIL_CHILDREN = 8`, `AXSplitGroup` conversation-pane-first ordering, and newest-row-first `AXScrollArea -> AXGroup` traversal so bottom confirmation cards are found before timeout or truncation.
+
 ## [0.1.15] - 2026-12-26
 
 ### Fixed

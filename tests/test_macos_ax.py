@@ -8,7 +8,7 @@ import threading
 from types import SimpleNamespace
 
 from gemini_auto_approver import macos_ax
-from gemini_auto_approver.approver import find_local_approval_button
+from gemini_auto_approver.approver import find_approval_button, find_local_approval_button
 from gemini_auto_approver.macos_ax import NativeAXRuntime
 
 
@@ -118,6 +118,112 @@ def test_check_accessibility_status_non_macos(monkeypatch):
     assert status["macos"] is False
     assert status["ready"] is False
     assert status["accessibility_trusted"] is False
+
+
+def test_get_window_state_survives_cf_pointer_address_reuse_after_release():
+    runtime, released, _pressed = _mock_runtime()
+    free_pool: list[int] = []
+
+    def release_to_pool(elem: int) -> None:
+        if elem:
+            released.append(elem)
+            free_pool.append(elem)
+
+    nodes = {
+        1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Reuse"},
+        2: {"AXRole": "AXGroup", "AXDescription": "First card"},
+        3: {"AXRole": "AXButton", "AXTitle": "允许", "AXIdentifier": "tab_stop_允许"},
+        4: {"AXRole": "AXGroup", "AXDescription": "Second card"},
+        5: {"AXRole": "AXButton", "AXTitle": "取消", "AXIdentifier": "tab_stop_取消"},
+    }
+    arrays = {200: [1], 1001: [2, 4], 1002: [3], 1004: [5]}
+    recycled = False
+
+    def ax_attr(elem: int, attr: str):
+        nonlocal recycled
+        if attr == "AXWindows" and elem == 100:
+            return 200
+        if attr == "AXChildren":
+            if elem == 2 and not recycled and free_pool:
+                recycled = True
+                reused_ref = free_pool.pop(0)
+                arrays[1000 + reused_ref] = [3]
+                return 1000 + reused_ref
+            return 1000 + elem if 1000 + elem in arrays else None
+        return None
+
+    runtime._ax_attr = ax_attr
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    runtime._cf.CFArrayGetCount = lambda ref: len(arrays.get(ref.value, []))
+    runtime._cf.CFArrayGetValueAtIndex = lambda ref, idx: arrays[ref.value][idx]
+    runtime._release = release_to_pool
+
+    result = runtime.get_window_state(pid=1, window_id=0, query="允许|取消")
+    assert result is not None
+    assert "允许" in result["tree_markdown"]
+    assert "取消" in result["tree_markdown"]
+
+
+def test_scroll_area_group_dfs_visits_newest_row_first_under_tight_budget():
+    runtime, _released, _pressed = _mock_runtime()
+    nodes: dict[int, dict[str, str]] = {
+        1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Long Chat"},
+        2: {"AXRole": "AXScrollArea"},
+        3: {"AXRole": "AXGroup"},
+    }
+    arrays: dict[int, list[int]] = {200: [1], 1001: [2], 1002: [3]}
+    next_id = 100
+
+    row_ids: list[int] = []
+    for r in range(35):
+        row_id = next_id
+        next_id += 1
+        row_ids.append(row_id)
+        nodes[row_id] = {"AXRole": "AXGroup", "AXDescription": f"Row {r}"}
+        if r < 34:
+            heavy_children = []
+            for _ in range(4):
+                child_id = next_id
+                next_id += 1
+                nodes[child_id] = {"AXRole": "AXStaticText", "AXValue": "Old turn"}
+                heavy_children.append(child_id)
+            arrays[1000 + row_id] = heavy_children
+        else:
+            card_id = next_id
+            cancel_id = next_id + 1
+            allow_id = next_id + 2
+            next_id += 3
+            nodes[card_id] = {
+                "AXRole": "AXGroup",
+                "AXDescription": "要授予对“train_a_model, gemini-web-mcp”的访问权限吗？",
+            }
+            nodes[cancel_id] = {"AXRole": "AXButton", "AXTitle": "取消", "AXIdentifier": "tab_stop_取消"}
+            nodes[allow_id] = {"AXRole": "AXButton", "AXTitle": "允许", "AXIdentifier": "tab_stop_允许"}
+            arrays[1000 + row_id] = [card_id]
+            arrays[1000 + card_id] = [cancel_id, allow_id]
+
+    arrays[1003] = row_ids
+    runtime._ax_attr = lambda elem, attr: (
+        200
+        if attr == "AXWindows" and elem == 100
+        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
+    )
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    runtime._cf.CFArrayGetCount = lambda ref: len(arrays.get(ref.value, []))
+    runtime._cf.CFArrayGetValueAtIndex = lambda ref, idx: arrays[ref.value][idx]
+
+    result = runtime.get_window_state(pid=1, window_id=0, query="允许|取消", max_elements=60)
+    assert result is not None
+    tree = result["tree_markdown"]
+    assert "取消" in tree and "允许" in tree
+    assert tree.index("取消") < tree.index("允许")
+    found = find_approval_button(
+        tree,
+        result["snapshot_id"],
+        approve_all_buttons=True,
+        prefer_persistent_allow=True,
+    )
+    assert found is not None and found[1] == "允许"
 
 
 def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():

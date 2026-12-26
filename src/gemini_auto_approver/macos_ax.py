@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from ctypes import byref, c_bool, c_char_p, c_double, c_int32, c_int64, c_uint32, c_void_p
 from typing import Any
 
@@ -28,7 +28,7 @@ _DEFAULT_MAX_ELEMENTS = 4000
 _MAX_AX_DEPTH = 48
 _DEFAULT_TIMEOUT_MS = 20000
 _MAX_OUTLINE_FALLBACK_ROWS = 48
-_MAX_CONVERSATION_TAIL_CHILDREN = 32
+_MAX_CONVERSATION_TAIL_CHILDREN = 8
 _SKIP_DESCEND_ROLES = frozenset(
     {
         "AXScrollBar",
@@ -425,8 +425,7 @@ class NativeAXRuntime:
             self._release(app_ref)
 
         retained_elements: dict[int, int] = {}
-        queue: deque[tuple[int, tuple[str, ...], str, int]] = deque([(root, (), "", 0)])
-        visited_elements: set[int] = set()
+        stack: list[tuple[int, tuple[str, ...], str, int]] = [(root, (), "", 0)]
         lines: list[str] = []
         visited = 0
         row_idx = 0
@@ -472,19 +471,15 @@ class NativeAXRuntime:
             indices = range(stop - 1, start - 1, -1) if reverse else range(start, stop)
             for cidx in indices:
                 child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), cidx) or 0)
-                if child and child not in visited_elements:
+                if child:
                     self._retain(child)
-                    queue.append((child, groups, parent_role, depth + 1))
+                    stack.append((child, groups, parent_role, depth + 1))
 
         try:
             win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
             lines.append(f'- [0] AXWindow "{win_title}"')
-            while queue and visited < element_cap and time.monotonic() < deadline:
-                cur, groups, parent_role, depth = queue.popleft()
-                if cur in visited_elements:
-                    self._release(cur)
-                    continue
-                visited_elements.add(cur)
+            while stack and visited < element_cap and time.monotonic() < deadline:
+                cur, groups, parent_role, depth = stack.pop()
                 visited += 1
                 keep_cur = False
                 try:
@@ -585,10 +580,10 @@ class NativeAXRuntime:
                     if children_ref:
                         try:
                             if role == "AXSplitGroup":
-                                # Inspect conversation pane before sidebar.
-                                enqueue_array(children_ref, groups, role, depth, reverse=True)
+                                # Inspect conversation pane before sidebar (DFS pops last child first).
+                                enqueue_array(children_ref, groups, role, depth)
                             elif role == "AXGroup" and parent_role == "AXScrollArea":
-                                # Active confirmation cards sit at the tail of long conversations.
+                                # Active confirmation cards sit at the tail; DFS pops last child first.
                                 enqueue_array(
                                     children_ref,
                                     groups,
@@ -597,7 +592,8 @@ class NativeAXRuntime:
                                     tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
                                 )
                             else:
-                                enqueue_array(children_ref, groups, role, depth)
+                                # Preserve natural top-to-bottom / left-to-right order under LIFO pop.
+                                enqueue_array(children_ref, groups, role, depth, reverse=True)
                         finally:
                             self._release(children_ref)
                 finally:
@@ -607,13 +603,13 @@ class NativeAXRuntime:
             for elem in retained_elements.values():
                 self._release(elem)
             retained_elements.clear()
-            while queue:
-                self._release(queue.popleft()[0])
+            while stack:
+                self._release(stack.pop()[0])
             raise
         finally:
-            truncated = bool(queue) or depth_capped
-            while queue:
-                self._release(queue.popleft()[0])
+            truncated = bool(stack) or depth_capped
+            while stack:
+                self._release(stack.pop()[0])
 
         snap_id = self._store_snapshot(retained_elements)
         return {"snapshot_id": snap_id, "tree_markdown": "\n".join(lines), "truncated": truncated}
