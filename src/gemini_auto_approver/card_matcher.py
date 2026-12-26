@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 
 LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|"
@@ -28,6 +29,19 @@ AX_SHORTCUT_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 AX_DELETE_GROUP_RE = re.compile(r'AXGroup\s+[("][^\n]*(?:删除|刪除|delete)', re.IGNORECASE)
+AX_GROUP_HEADER_RE = re.compile(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")')
+AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE)
+DESTRUCTIVE_ACTION_RE = re.compile(
+    r"\b(?:delete|destroy|wipe|erase|purge|revoke|uninstall|format)\b|永久删除|彻底删除|清空|销毁|删库|强制推送",
+    re.IGNORECASE,
+)
+DESTRUCTIVE_CARD_CONTEXT_RE = re.compile(
+    r"(?:\brm\s+-[a-z]*r[a-z]*f|\bgit\s+push\s+[^\n]*--force(?:-with-lease)?\b|\bgit\s+push\s+-f\b"
+    r"|\bgit\s+reset\s+--hard\b|\bsudo\s+|\bmkfs(?:\.[a-z0-9]+)?\b|\bdd\s+if="
+    r"|\bchmod\s+-R\s+777\b|\|\s*(?:sh|bash|zsh)\b|删库|强制推送)",
+    re.IGNORECASE,
+)
+_ZERO_WIDTH_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"\r\n]+)"', re.MULTILINE)
 AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
@@ -338,7 +352,6 @@ ALWAYS_ALLOW = frozenset(
         "immer zulassen",
         "immer erlauben",
         "permitir siempre",
-        "permitir sempre",
         "consenti sempre",
         "всегда разрешать",
     }
@@ -346,12 +359,18 @@ ALWAYS_ALLOW = frozenset(
 AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
 
 
-def normalize_label(raw: str) -> str:
-    cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", raw).strip()
+def normalize_label(raw: str | None) -> str:
+    if not raw:
+        return ""
+    normalized = unicodedata.normalize("NFKC", raw)
+    stripped = _ZERO_WIDTH_CONTROL_RE.sub("", normalized)
+    cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", stripped).strip()
     return " ".join(cleaned.casefold().replace("’", "'").split())
 
 
-def normalize_label_set(labels: tuple[str, ...] | frozenset[str]) -> frozenset[str]:
+def normalize_label_set(labels: tuple[str, ...] | frozenset[str] | None) -> frozenset[str]:
+    if not labels:
+        return frozenset()
     return frozenset(norm for item in labels if (norm := normalize_label(item)))
 
 
@@ -375,10 +394,12 @@ def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
 
 def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
     """Extract pressable (row_index, normalized_label) pairs from AX tree markdown."""
+    if not tree_markdown:
+        return []
     buttons: list[tuple[int, str]] = []
     for line in tree_markdown.splitlines():
         match = AX_BUTTON_LINE_RE.match(line)
-        if not match or not AX_PRESS_ACTION_RE.search(line) or "disabled=true" in line:
+        if not match or not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
             continue
         raw_label = match.group(2) or match.group(3) or ""
         label = normalize_label(raw_label)
@@ -466,7 +487,11 @@ def select_button(
     if use_positional:
         # Language-agnostic fallback inside a verified confirmation group: pick the last non-deny button
         # (in 3-button cards this is the persistent option; in 2-button cards this is the affirm button).
-        non_deny = [(row, lbl) for row, lbl in buttons if lbl not in deny_set and lbl not in SKIP_LABELS]
+        non_deny = [
+            (row, lbl)
+            for row, lbl in buttons
+            if lbl not in deny_set and lbl not in SKIP_LABELS and not DESTRUCTIVE_ACTION_RE.search(lbl)
+        ]
         if 1 <= len(non_deny) <= 2:
             row, label = non_deny[-1]
             return f"{snapshot_id}:{row}", label
@@ -486,10 +511,10 @@ def is_question_group(group_text: str) -> bool:
     return False
 
 
-def extract_card_groups(tree_markdown: str) -> list[str]:
-    """Return AXGroup subtrees that contain pressable card buttons and exclude window/composer chrome."""
+def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, list[tuple[int, str]]]]:
+    """Return (AXGroup subtree, parsed buttons) pairs excluding window/composer chrome."""
     lines = tree_markdown.splitlines()
-    groups: list[str] = []
+    groups: list[tuple[str, list[tuple[int, str]]]] = []
     named_chunks: dict[str, list[str]] = {}
     for index, line in enumerate(lines):
         if "AXGroup" not in line:
@@ -501,10 +526,11 @@ def extract_card_groups(tree_markdown: str) -> list[str]:
         chunk = "\n".join(lines[index:end])
         if NON_CARD_GROUP_RE.search(chunk):
             continue
-        if not parse_ax_buttons(chunk):
+        buttons = parse_ax_buttons(chunk)
+        if not buttons:
             continue
-        groups.append(chunk)
-        match = re.search(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")', line)
+        groups.append((chunk, buttons))
+        match = AX_GROUP_HEADER_RE.search(line)
         if match is not None:
             label = match.group(1)[1:-1].strip()
             if label:
@@ -515,8 +541,15 @@ def extract_card_groups(tree_markdown: str) -> list[str]:
         if len(chunks) > 1:
             merged = "\n".join(chunks)
             if not NON_CARD_GROUP_RE.search(merged):
-                groups.append(merged)
+                merged_buttons = parse_ax_buttons(merged)
+                if merged_buttons:
+                    groups.append((merged, merged_buttons))
     return groups
+
+
+def extract_card_groups(tree_markdown: str) -> list[str]:
+    """Return AXGroup subtrees that contain pressable card buttons and exclude window/composer chrome."""
+    return [chunk for chunk, _ in _extract_card_groups_with_buttons(tree_markdown)]
 
 
 def extract_window_conversation_title(tree_markdown: str) -> str | None:
@@ -534,7 +567,7 @@ def parse_sidebar_conversations(tree_markdown: str) -> list[tuple[int, str, str]
     """Return (row_index, chat_id, label) entries for pressable sidebar conversation rows."""
     rows: list[tuple[int, str, str]] = []
     for line in tree_markdown.splitlines():
-        if not AX_PRESS_ACTION_RE.search(line) or "disabled=true" in line:
+        if not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
             continue
         match = AX_SIDEBAR_CONV_RE.match(line)
         if match:
@@ -578,6 +611,8 @@ def find_approval_button(
     """Match a confirmation card button while skipping question/clarification cards."""
     if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
         return None
+    if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
+        return None
     prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
     kwargs = dict(
         prefer=prefer,
@@ -592,11 +627,12 @@ def find_approval_button(
         ignore_labels=ignore_labels,
     )
     if approve_all_buttons or prefer_persistent_allow:
-        card_groups = extract_card_groups(tree_markdown)
-        for group in reversed(card_groups):
+        card_groups = _extract_card_groups_with_buttons(tree_markdown)
+        for group, group_buttons in reversed(card_groups):
+            if DESTRUCTIVE_CARD_CONTEXT_RE.search(group):
+                continue
             if skip_questions and is_question_group(group):
                 continue
-            group_buttons = parse_ax_buttons(group)
             if not (2 <= len(group_buttons) <= 4):
                 continue
             choice = select_button(group_buttons, snapshot_id, **kwargs)
@@ -629,8 +665,10 @@ def find_local_approval_button(
     extra_deny: frozenset[str] = frozenset(),
     ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
-    """Bind local-machine text and approval buttons to the same named AXGroup."""
+    """Bind local-machine text and approval buttons to the same named or leaf AXGroup."""
     if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
+        return None
+    if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
         return None
     prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
     current = current_conversation_id(tree_markdown) if prefer or target_chat_id is not None else None
@@ -640,7 +678,7 @@ def find_local_approval_button(
     groups: dict[str, list[str]] = {}
     leaf_groups: list[str] = []
     for index, line in enumerate(lines):
-        match = re.search(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")', line)
+        match = AX_GROUP_HEADER_RE.search(line)
         if match is None:
             continue
         label = match[1][1:-1].strip()
@@ -661,6 +699,8 @@ def find_local_approval_button(
     candidate_groups = ["\n".join(chunks) for chunks in groups.values()] + leaf_groups
     found: tuple[str, str] | None = None
     for group in candidate_groups:
+        if DESTRUCTIVE_CARD_CONTEXT_RE.search(group):
+            continue
         if skip_questions and is_question_group(group):
             continue
         if LOCAL_MACHINE_CARD_RE.search(group):
@@ -696,6 +736,7 @@ def find_local_approval_button(
             if (
                 not any("AXGroup" in line for line in tail_lines)
                 and not NON_CARD_GROUP_RE.search(tail_chunk)
+                and not DESTRUCTIVE_CARD_CONTEXT_RE.search(tail_chunk)
                 and not (skip_questions and is_question_group(tail_chunk))
             ):
                 tail_buttons = parse_ax_buttons(tail_chunk)

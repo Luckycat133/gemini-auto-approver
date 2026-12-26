@@ -265,3 +265,13 @@ def test_watch_applies_adaptive_backoff_on_truncation_and_resets_on_recovery():
     approver.watch(interval=3.0, max_iterations=5, max_backoff_seconds=20.0)
     # 3 truncated scans -> 6s, 12s, 20s; 4th clean scan resets to 3s; 5th exits loop
     assert sleeps == [6.0, 12.0, 20.0, 3.0]
+
+
+def test_parse_ax_buttons_handles_empty_and_disabled_case_insensitive():
+    from gemini_auto_approver.approver import parse_ax_buttons
+
+    assert parse_ax_buttons("") == []
+    tree = '''- [0] AXWindow "Gemini - Chat"
+  - [1] AXButton (Cancel) [actions=[press]]
+  - [2] AXButton (Allow) [actions=[press] DISABLED=TRUE]'''
+    assert parse_ax_buttons(tree) == [(1, "cancel")]

@@ -562,7 +562,7 @@ def test_local_app_blender_and_folder_skip_cards_approve_while_questions_stay_sk
     folder_tree = (
         '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
         "  - AXGroup (关联文件夹)\n"
-        '    - AXStaticText = "允许访问以下文件夹： /Users/jack/Documents/DevProjects"\n'
+        '    - AXStaticText = "允许访问以下文件夹： /Users/demo/Documents/DevProjects"\n'
         '    - [30] AXButton "允许" [actions=press]\n'
         '    - [31] AXButton "跳过" [actions=press]\n'
     )
@@ -733,6 +733,51 @@ def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     assert extra_backend.clicks == [21]
     assert extra_res.actions[0].verified_dismissed is False
     assert all("GoNow" in q and "NoWay" in q for q in extra_backend.queries)
+
+
+def test_state_atomic_write_permissions_symlink_recovery_and_bounded_dedup(tmp_path):
+    import os
+    import stat
+
+    from gemini_auto_approver.approver_state import (
+        ApprovalDedupCache,
+        SymlinkSecurityError,
+        load_json_safe,
+        save_json_atomic,
+    )
+
+    state_file = tmp_path / "nested" / "state.json"
+    payload = {"history": [f"item-{i}" for i in range(20)], "meta": {f"k{i}": i for i in range(20)}}
+    save_json_atomic(state_file, payload, max_entries=5)
+
+    parent_mode = stat.S_IMODE(os.stat(state_file.parent).st_mode)
+    file_mode = stat.S_IMODE(os.stat(state_file).st_mode)
+    assert parent_mode == 0o700
+    assert file_mode == 0o600
+
+    loaded = load_json_safe(state_file)
+    assert len(loaded["history"]) == 5
+    assert len(loaded["meta"]) == 5
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    assert load_json_safe(corrupt, default={"ok": True}) == {"ok": True}
+
+    link = tmp_path / "link.json"
+    link.symlink_to(state_file)
+    assert load_json_safe(link, default={"safe": True}) == {"safe": True}
+    with pytest.raises(SymlinkSecurityError):
+        save_json_atomic(link, {"x": 1})
+
+    cache = ApprovalDedupCache(max_entries=3)
+    cache.record("a", now=10.0)
+    cache.record("b", now=11.0)
+    cache.record("c", now=12.0)
+    cache.record("d", now=13.0)
+    assert len(cache) == 3
+    assert cache.seen_recently("a", ttl_seconds=60.0, now=14.0) is False
+    assert cache.seen_recently("d", ttl_seconds=60.0, now=14.0) is True
+    assert cache.seen_recently("d", ttl_seconds=1.0, now=20.0) is False
 
 
 def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
@@ -952,5 +997,4 @@ def test_multi_candidate_prev_title_and_mid_settle_abort_and_unavailable():
     assert res.approved_count == 1
     assert res.actions[0].chat_id == "c_second"
     assert b.c2_polls == 2
-
 

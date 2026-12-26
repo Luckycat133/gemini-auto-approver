@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Native AX retain & config parity (`macos_ax.py`, `cli.py`, `cua_driver.py`)**: Add `NativeAXRuntime._retain()`, preserve `verify_dismissal` from config files, and harden `subprocess.run` fallback handling.
+
+## [0.1.14] - 2026-12-26
+
+### Fixed
+- **Security & Watchdog Hardening (`app_health.py`, `card_matcher.py`, `cli.py`)**: Validate macOS bundle IDs, reject symlinked diagnostic logs, keep destructive card rejection guards, and preserve `pgrep` timeout/restart safety and `irpc_health` reporting.
+
 ## [0.1.13] - 2026-12-25
 
 ### Fixed

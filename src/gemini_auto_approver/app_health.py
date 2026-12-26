@@ -16,6 +16,7 @@ DEFAULT_GEMINI_LOG_DIR = Path.home() / "Library/Caches/com.google.GeminiMacOS/Lo
 DEFAULT_BUNDLE_ID = "com.google.GeminiMacOS"
 DEFAULT_TAIL_BYTES = 256 * 1024
 
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$")
 _LOG_TS_RE = re.compile(r"^(\d{8}-\d{6}\.\d{3})\s")
 _IRPC_CODE14_RE = re.compile(r"domain=com\.google\.iRPC\.Error\s+code=14\b")
 _REGISTER_FAIL_RE = re.compile(
@@ -40,6 +41,12 @@ class HealthCheckResult:
     log_path: str | None = None
 
 
+def _validate_bundle_id(bundle_id: str) -> str:
+    if not isinstance(bundle_id, str) or not _BUNDLE_ID_RE.fullmatch(bundle_id):
+        raise ValueError(f"Invalid macOS bundle identifier: {bundle_id!r}")
+    return bundle_id
+
+
 def _parse_log_timestamp(line: str) -> float | None:
     match = _LOG_TS_RE.match(line)
     if match is None:
@@ -51,6 +58,8 @@ def _parse_log_timestamp(line: str) -> float | None:
 
 
 def _read_tail_lines(path: Path, max_bytes: int = DEFAULT_TAIL_BYTES) -> list[str]:
+    if path.is_symlink():
+        return []
     try:
         with path.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -67,13 +76,18 @@ def _read_tail_lines(path: Path, max_bytes: int = DEFAULT_TAIL_BYTES) -> list[st
 
 
 def _newest_diagnostic_log(log_dir: Path) -> Path | None:
+    if log_dir.is_symlink():
+        return None
     try:
-        candidates = [p for p in log_dir.glob("diagnostic*.log") if p.is_file()]
+        candidates = [p for p in log_dir.glob("diagnostic*.log") if not p.is_symlink() and p.is_file()]
     except OSError:
         return None
     if not candidates:
         return None
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    try:
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return None
 
 
 def default_network_online(host: str = "gemini.google.com", port: int = 443, timeout: float = 3.0) -> bool:
@@ -108,9 +122,10 @@ def default_restart_gemini_app(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Gracefully quit wedged Gemini.app and relaunch it in the background."""
+    safe_bundle_id = _validate_bundle_id(bundle_id)
     try:
         subprocess.run(
-            ["osascript", "-e", f'tell application id "{bundle_id}" to quit'],
+            ["osascript", "-e", f'tell application id "{safe_bundle_id}" to quit'],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -139,7 +154,7 @@ def default_restart_gemini_app(
 
     try:
         relaunch = subprocess.run(
-            ["open", "-g", "-b", bundle_id],
+            ["open", "-g", "-b", safe_bundle_id],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -173,7 +188,7 @@ class GeminiAppHealthMonitor:
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self.log_dir = log_dir
-        self.bundle_id = bundle_id
+        self.bundle_id = _validate_bundle_id(bundle_id)
         self.check_interval_seconds = max(5.0, float(check_interval_seconds))
         self.cooldown_seconds = max(60.0, float(cooldown_seconds))
         self.window_seconds = max(60.0, float(window_seconds))

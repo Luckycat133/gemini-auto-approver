@@ -156,6 +156,33 @@ def test_cli_config_load_errors_use_parser_error(tmp_path, capsys):
     assert "Failed to load config file" in capsys.readouterr().err
 
 
+def test_cli_load_config_file_rejects_max_bytes_and_symlinks(tmp_path):
+    import pytest
+
+    from gemini_auto_approver.approver_state import SymlinkSecurityError
+
+    oversized = tmp_path / "large.json"
+    oversized.write_text(json.dumps({"pad": "x" * 128}), encoding="utf-8")
+    with pytest.raises(ValueError, match="exceeds max size"):
+        cli.load_config_file(oversized, max_bytes=32)
+
+    target = tmp_path / "real.json"
+    target.write_text(json.dumps({"backend": "native"}), encoding="utf-8")
+    symlink_cfg = tmp_path / "link.json"
+    symlink_cfg.symlink_to(target)
+    with pytest.raises(SymlinkSecurityError, match="symlinked config file"):
+        cli.load_config_file(symlink_cfg)
+
+    nested_dir = tmp_path / "nested"
+    nested_dir.mkdir()
+    symlink_parent = tmp_path / "sym_parent"
+    symlink_parent.symlink_to(nested_dir)
+    nested_cfg = symlink_parent / "config.json"
+    nested_cfg.write_text(json.dumps({"backend": "native"}), encoding="utf-8")
+    with pytest.raises(SymlinkSecurityError):
+        cli.load_config_file(nested_cfg)
+
+
 def test_cli_tuning_keys_and_interval_guard_and_clamping(tmp_path, monkeypatch, capsys):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(
@@ -202,6 +229,22 @@ def test_cli_tuning_keys_and_interval_guard_and_clamping(tmp_path, monkeypatch, 
     cfg_file.write_text(json.dumps({"interval": "fast"}), encoding="utf-8")
     assert cli.main(["watch", "--config", str(cfg_file)], backend=backend) == 0
     assert captured["interval"] == 3.0
+
+    # Non-positive / non-finite intervals are rejected cleanly.
+    import pytest
+
+    for bad_val in (0, -1.5, float("nan"), float("inf")):
+        cfg_file.write_text(json.dumps({"interval": bad_val}), encoding="utf-8")
+        with pytest.raises(SystemExit, match="2"):
+            cli.main(["watch", "--config", str(cfg_file)], backend=backend)
+
+
+def test_cli_emit_line_handles_broken_pipe(monkeypatch):
+    def _raise_pipe(*_args, **_kwargs):
+        raise BrokenPipeError("pipe closed")
+
+    monkeypatch.setattr("builtins.print", _raise_pipe)
+    cli._emit_line("hello", flush=True)
 
 
 def test_cli_watch_throttles_warnings_per_reason_for_300s_across_clean_and_flapping_scans(monkeypatch, capsys):

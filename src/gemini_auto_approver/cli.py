@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import stat
 import sys
 import time
 from collections.abc import Sequence
@@ -16,7 +17,14 @@ from typing import Any
 from . import __version__
 from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver import AXBackend, MacGeminiApprover
-from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
+from .approver_state import (
+    DEFAULT_MAX_STATE_BYTES,
+    ApproverConfig,
+    ScanResult,
+    SymlinkSecurityError,
+    WatchWarningThrottler,
+    _reject_ancestor_symlinks,
+)
 from .card_matcher import normalize_label_set
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
@@ -28,6 +36,13 @@ def _str_tuple(raw: Any) -> tuple[str, ...]:
     if not isinstance(raw, list):
         return ()
     return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def _emit_line(text: str, *, flush: bool = False) -> None:
+    try:
+        print(text, flush=flush)
+    except BrokenPipeError:
+        pass
 
 
 def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> float:
@@ -43,6 +58,12 @@ def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> f
     if minimum is not None:
         val = max(minimum, val)
     return val
+
+
+def _validate_strict_positive_finite(value: float, name: str) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number greater than 0, got {value!r}")
+    return value
 
 
 def _parse_int(raw: Any, default: int, *, minimum: int | None = None) -> int:
@@ -90,13 +111,34 @@ def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = 
     return app_name, bundle_id
 
 
-def load_config_file(path: Path | None) -> dict[str, Any]:
-    """Load optional JSON configuration file."""
+def load_config_file(path: Path | None, *, max_bytes: int = DEFAULT_MAX_STATE_BYTES) -> dict[str, Any]:
+    """Load optional JSON configuration file with strict error reporting and symlink checks."""
     if path is None:
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    target = Path(path)
+    _reject_ancestor_symlinks(target.parent)
+    if target.is_symlink():
+        raise SymlinkSecurityError(f"Refusing to load symlinked config file: {target}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Config path is not a regular file: {target}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Config file exceeds max size ({max_bytes} bytes): {target}")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            data = json.load(handle)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
     if not isinstance(data, dict):
-        raise ValueError(f"Expected JSON object in config file: {path}")
+        raise ValueError(f"Expected JSON object in config file: {target}")
     return data
 
 
@@ -280,7 +322,11 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
         restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
         allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
         require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
-        verify_dismissal=not bool(args.no_verify) and bool(cfg.get("verify_dismissal", True)),
+        verify_dismissal=(
+            False
+            if args.no_verify
+            else _bool(getattr(args, "verify_dismissal", None), "verify_dismissal", True)
+        ),
         switch_delay_seconds=_parse_float(cfg.get("switch_delay_seconds"), 0.8, minimum=0.0),
         verify_delay_seconds=_parse_float(cfg.get("verify_delay_seconds"), 0.8, minimum=0.0),
         timeout_ms=_parse_int(cfg.get("timeout_ms"), 20000, minimum=1),
@@ -359,12 +405,12 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                     "total_failures": total_fail,
                 }
             if args.as_json:
-                print(json.dumps(status, ensure_ascii=False, indent=2))
+                _emit_line(json.dumps(status, ensure_ascii=False, indent=2))
             else:
-                print(_format_doctor_text(status))
+                _emit_line(_format_doctor_text(status))
                 if "irpc_health" in status:
                     h = status["irpc_health"]
-                    print(
+                    _emit_line(
                         f"Gemini.app iRPC health: {'WEDGED' if h['wedged'] else 'OK'} "
                         f"({h['reason']}, reg_fail={h['register_failures']}, code14={h['total_failures']})"
                     )
@@ -376,16 +422,21 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
         if args.command == "once":
             result = approver.scan_and_approve_once(target_chat_id=args.chat_id, dry_run=app_config.dry_run)
             if args.as_json:
-                print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+                _emit_line(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
             else:
-                print(_format_scan_text(result, dry_run=app_config.dry_run))
+                _emit_line(_format_scan_text(result, dry_run=app_config.dry_run))
             return 0
 
         if args.command == "watch":
             raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
+            if isinstance(raw_interval, int | float) and not isinstance(raw_interval, bool):
+                try:
+                    _validate_strict_positive_finite(float(raw_interval), "interval")
+                except ValueError as exc:
+                    parser.error(str(exc))
             interval = _parse_float(raw_interval, 3.0, minimum=0.2)
             if not args.as_json:
-                print(
+                _emit_line(
                     f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
                     f"(backend={selected_backend}, interval={interval:.1f}s, "
                     f"prefer_persistent={app_config.prefer_persistent_allow}, "
@@ -440,15 +491,15 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
 
             def _emit(res: ScanResult) -> None:
                 if args.as_json:
-                    print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
+                    _emit_line(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
                     _maybe_run_health_check()
                     return
                 if res.actions:
-                    print(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
+                    _emit_line(f"[{_timestamp()}] {_format_scan_text(res, dry_run=app_config.dry_run)}", flush=True)
                 else:
                     to_emit = warning_throttler.due_reasons(res.skipped_reasons)
                     if to_emit:
-                        print(
+                        _emit_line(
                             f"[{_timestamp()}] WARNING: scan skipped ({', '.join(to_emit)}) "
                             f"[backend={selected_backend}, windows={res.windows_scanned}]",
                             flush=True,

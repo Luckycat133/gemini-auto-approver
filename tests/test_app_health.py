@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
+from gemini_auto_approver import app_health
 from gemini_auto_approver.app_health import GeminiAppHealthMonitor
 
 _REG_FAIL = "[RemoteControl] RegisterDevice failed: domain=com.google.iRPC.Error code=14"
@@ -159,24 +163,33 @@ def test_defers_when_frontmost_or_offline_or_stale(tmp_path: Path) -> None:
     assert stale_res.reason == "stale_errors_only"
 
 
-def test_default_is_process_running_catches_timeout_expired(monkeypatch):
-    import subprocess
+def test_process_probe_timeout_bundle_id_validation_and_symlink_log_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _timeout_run(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(["pgrep", "-x", "Gemini"], 5.0)
 
-    from gemini_auto_approver import app_health
-
-    def _raise_timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=["pgrep", "-x", "Gemini"], timeout=5.0)
-
-    monkeypatch.setattr(app_health.subprocess, "run", _raise_timeout)
+    monkeypatch.setattr(app_health.subprocess, "run", _timeout_run)
     assert app_health._default_is_process_running("Gemini") is False
     assert app_health._default_is_process_running("Gemini", on_error_return=True) is True
 
+    with pytest.raises(ValueError, match="Invalid macOS bundle identifier"):
+        app_health.default_restart_gemini_app('com.google.Gemini" & do shell script "id')
+
+    with pytest.raises(ValueError, match="Invalid macOS bundle identifier"):
+        GeminiAppHealthMonitor(log_dir=tmp_path, bundle_id="../bad")
+
+    outside = tmp_path / "outside.log"
+    outside.write_text("20261221-222900.000 " + _REG_FAIL + "\n", encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "diagnostic20261221-222900.log").symlink_to(outside)
+    mon = GeminiAppHealthMonitor(log_dir=logs)
+    assert mon.inspect_log()[0] is False
+    assert mon.inspect_log()[4] == "no_diagnostic_log"
+
 
 def test_default_restart_gemini_app_still_sends_pkill_on_pgrep_timeout(monkeypatch):
-    import subprocess
-
-    from gemini_auto_approver import app_health
-
     calls: list[list[str]] = []
 
     def _fake_run(cmd, *args, **kwargs):
@@ -189,4 +202,3 @@ def test_default_restart_gemini_app_still_sends_pkill_on_pgrep_timeout(monkeypat
     ok = app_health.default_restart_gemini_app(sleep_fn=lambda _s: None)
     assert ok is True
     assert any(c[:3] == ["pkill", "-TERM", "-x"] for c in calls)
-

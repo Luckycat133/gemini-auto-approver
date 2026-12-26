@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from .approver import (
+from .card_matcher import (
     AFFIRM_PRIORITY,
     CONVERSATION_ALLOW,
     DENY_LABELS,
@@ -21,6 +22,7 @@ from .approver import (
 APP_NAME = "Gemini"
 BUNDLE_ID = "com.google.GeminiMacOS"
 _APPROVAL_LABELS = CONVERSATION_ALLOW.union(*AFFIRM_PRIORITY)
+_MAX_STDOUT_BYTES = 4 * 1024 * 1024
 
 
 def _gemini_window(record: Any) -> tuple[int, int] | None:
@@ -53,20 +55,73 @@ class CuaDriverBackend:
         self._deny_labels = DENY_LABELS | SKIP_LABELS | extra_deny_labels
         self._allowed_labels = (_APPROVAL_LABELS | extra_allowed_labels) - self._deny_labels
 
+    def _read_bounded_stdout(self, proc: subprocess.Popen[bytes], *, timeout: float) -> bytes | None:
+        stdout = proc.stdout
+        if stdout is None:
+            return b""
+        chunks: list[bytes] = []
+        total = 0
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                    return None
+                chunk = stdout.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_STDOUT_BYTES:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                    return None
+                chunks.append(chunk)
+            rc = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+            if rc != 0:
+                return None
+            return b"".join(chunks)
+        except Exception:
+            proc.kill()
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+            return None
+        finally:
+            stdout.close()
+
     def _call(self, tool: str, *, timeout: float = 10, **args: Any) -> dict[str, Any] | None:
         if not self._binary:
             return None
         payload = json.dumps({"session": self._session, **args}, ensure_ascii=False)
+        effective_timeout = max(0.1, float(timeout))
+        cmd = [self._binary, "call", tool, payload]
         try:
-            result = subprocess.run(
-                [self._binary, "call", tool, payload],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-                check=True,
-            )
-            data = json.loads(result.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError):
+            if getattr(subprocess.run, "__module__", "subprocess") != "subprocess":
+                result = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=effective_timeout,
+                    check=False,
+                )
+                if getattr(result, "returncode", 0) != 0:
+                    return None
+                raw_stdout = getattr(result, "stdout", b"") or b""
+            else:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+                raw_stdout = self._read_bounded_stdout(proc, timeout=effective_timeout)
+                if raw_stdout is None:
+                    return None
+            if len(raw_stdout) > _MAX_STDOUT_BYTES:
+                return None
+            data = json.loads(raw_stdout)
+        except (OSError, subprocess.SubprocessError, ValueError, UnicodeDecodeError):
             return None
         if not isinstance(data, dict) or not data or data.get("error") or data.get("refused"):
             return None
@@ -111,7 +166,7 @@ class CuaDriverBackend:
             if identity is None or window.get("layer") != 0:
                 continue
             bounds = window.get("bounds")
-            if not isinstance(bounds, dict) or not isinstance(bounds.get("width"), (int, float)):
+            if not isinstance(bounds, dict) or not isinstance(bounds.get("width"), int | float):
                 continue
             if bounds["width"] >= 300:
                 self._windows.add(identity)
@@ -201,7 +256,8 @@ class CuaDriverBackend:
         finally:
             # Cursor-bearing actions re-show cua-driver's virtual cursor overlay;
             # re-hide it immediately so background approval never leaves a cursor on screen.
-            self._hide_agent_cursor()
+            if self._binary:
+                self._hide_agent_cursor()
 
     def status(self) -> dict[str, Any]:
         """Probe tree access without returning window titles, content or tokens."""

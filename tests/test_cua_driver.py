@@ -39,7 +39,7 @@ def driver(monkeypatch):
 
     def run(command, *, timeout, check, stdout, stderr):
         assert command[:2] == ["/mock/cua-driver", "call"]
-        assert timeout > 0 and check and stdout == subprocess.PIPE and stderr == subprocess.DEVNULL
+        assert timeout > 0 and stdout == subprocess.PIPE and stderr == subprocess.DEVNULL
         tool = command[2]
         calls.append((tool, json.loads(command[3])))
         payload = responses[tool]
@@ -313,3 +313,52 @@ def test_agent_cursor_rehidden_after_transport_failure_and_ignores_unsupported_d
     assert legacy_client.list_windows("Gemini") == {"windows": [WINDOW]}
     assert legacy_client.get_window_state(**QUERY) is not None
     assert legacy_client.click("snap:21") == {"ok": True}
+
+
+def test_cua_driver_handles_malformed_json_and_oversized_stdout(driver):
+    calls, responses = driver
+    client = CuaDriverBackend()
+    responses["list_windows"] = b"{not-json"
+    assert client.list_windows("Gemini") is None
+
+    responses["list_windows"] = b"x" * (cua_driver._MAX_STDOUT_BYTES + 1)
+    assert client.list_windows("Gemini") is None
+
+    responses["list_windows"] = subprocess.TimeoutExpired(["/mock/cua-driver"], 10)
+    assert client.list_windows("Gemini") is None
+    assert calls[-1][0] == "list_windows"
+    assert client._cursor_hidden is False
+
+
+def test_cua_driver_bounded_stdout_kills_on_overflow(monkeypatch):
+    killed = []
+
+    class _Pipe:
+        def __init__(self):
+            self._sent = False
+
+        def read(self, _n):
+            if self._sent:
+                return b""
+            self._sent = True
+            return b"x" * (cua_driver._MAX_STDOUT_BYTES + 1)
+
+        def close(self):
+            pass
+
+    class _Proc:
+        def __init__(self):
+            self.stdout = _Pipe()
+
+        def kill(self):
+            killed.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(cua_driver.shutil, "which", lambda _: "/mock/cua-driver")
+    monkeypatch.setattr(cua_driver.subprocess, "Popen", lambda *a, **kw: _Proc())
+    client = CuaDriverBackend()
+    assert client._read_bounded_stdout(_Proc(), timeout=1.0) is None
+    assert killed == [True]
+

@@ -123,3 +123,11 @@ def test_legacy_two_button_pair_stays_single_action(label):
     assert _choose(old.replace("Gemini - Scheduled", "Gemini - Other")) is None
     assert _choose(old.replace(f"({label}，", "(始终允许，")) == ("s:22", "始终允许")
     assert _choose(old.replace("在您的电脑上运行", "Connect app")) is None
+
+
+def test_positional_fallback_rejects_destructive_label():
+    tree = '''- [0] AXWindow "Gemini - Danger"
+  - [10] AXGroup (Confirm)
+    - [20] AXButton (Cancel) [actions=[press]]
+    - [21] AXButton (Delete all files) [actions=[press]]'''
+    assert find_approval_button(tree, "s", approve_all_buttons=True) is None

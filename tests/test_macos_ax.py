@@ -302,3 +302,32 @@ def test_get_window_state_releases_retained_elements_on_base_exception():
     assert 5 in released
     assert 6 in released
     assert len(runtime._snapshots) == 0
+
+
+def test_get_window_state_enforces_max_ax_depth_and_cycle_guard():
+    nodes = {1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Deep"}}
+    arrays = {200: [1], 1001: [11]}
+    for depth in range(1, macos_ax._MAX_AX_DEPTH + 6):
+        nid = 10 + depth
+        nodes[nid] = {"AXRole": "AXGroup", "AXDescription": f"d{depth}"}
+        arrays[1000 + nid] = [nid + 1]
+    # Add a cycle back to node 12
+    last_nid = 10 + macos_ax._MAX_AX_DEPTH + 5
+    arrays[1000 + last_nid] = [12]
+
+    runtime, released, _pressed = _mock_runtime()
+    runtime._cf.CFArrayGetCount = lambda ref: len(arrays[ref.value])
+    runtime._cf.CFArrayGetValueAtIndex = lambda ref, index: arrays[ref.value][index]
+    runtime._ax_attr = lambda elem, attr: (
+        (200 if elem == 100 else None)
+        if attr == "AXWindows"
+        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
+    )
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+
+    result = runtime.get_window_state(pid=1, window_id=0, query="", max_elements=macos_ax._MAX_AX_DEPTH + 10)
+    assert result is not None
+    assert result["truncated"] is True
+    assert f"d{macos_ax._MAX_AX_DEPTH + 5}" not in result["tree_markdown"]
+    assert released
+
