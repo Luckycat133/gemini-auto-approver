@@ -45,7 +45,7 @@ def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_ta
     folder_tree = (
         '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
         "  - AXGroup (关联文件夹)\n"
-        '    - AXStaticText = "允许访问以下文件夹： /Users/jack/Documents/DevProjects"\n'
+        '    - AXStaticText = "允许访问以下文件夹： /Users/demo/Documents/DevProjects"\n'
         '    - [30] AXButton "允许" [actions=press]\n'
         '    - [31] AXButton "跳过" [actions=press]\n'
     )
@@ -68,7 +68,7 @@ def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_ta
 
     destructive_flat_tree = (
         '- [0] AXWindow "Gemini - Ops"\n'
-        '  - AXStaticText = "Run rm -rf /Users/jack/work on your machine?"\n'
+        '  - AXStaticText = "Run rm -rf /Users/demo/work on your machine?"\n'
         '  - [40] AXButton "Allow" [actions=press]\n'
         '  - [41] AXButton "Cancel" [actions=press]\n'
     )

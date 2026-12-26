@@ -562,7 +562,7 @@ def test_local_app_blender_and_folder_skip_cards_approve_while_questions_stay_sk
     folder_tree = (
         '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
         "  - AXGroup (关联文件夹)\n"
-        '    - AXStaticText = "允许访问以下文件夹： /Users/jack/Documents/DevProjects"\n'
+        '    - AXStaticText = "允许访问以下文件夹： /Users/demo/Documents/DevProjects"\n'
         '    - [30] AXButton "允许" [actions=press]\n'
         '    - [31] AXButton "跳过" [actions=press]\n'
     )
