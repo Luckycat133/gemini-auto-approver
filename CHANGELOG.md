@@ -5,9 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.15] - 2026-12-26
 
 ### Fixed
+- **Language-Independent Structural & Shortcut Card Matching (`card_matcher.py`)**: Strip trailing keyboard shortcut suffixes/glyphs (`Esc`, `⎋`, `⌘↩`, `⌘↵`, `⌘⏎`, `Ctrl+Enter`, `Return`, `Enter`) and recognize 2–4 button confirmation cards structurally across any UI language via cancel/confirm shortcut cues while strictly enforcing `extra_deny`, `ignore_labels`, destructive command guards, and question-card skipping.
+- **Long-Conversation Truncation Guard (`macos_ax.py`)**: Increase native AX traversal element/tail bounds (`_DEFAULT_MAX_ELEMENTS = 4000`, `_MAX_CONVERSATION_TAIL_CHILDREN = 32`) with tail-first traversal so bottom confirmation cards in long chats are not missed by `tree_truncated`.
 - **Native AX retain & config parity (`macos_ax.py`, `cli.py`, `cua_driver.py`)**: Add `NativeAXRuntime._retain()`, preserve `verify_dismissal` from config files, and harden `subprocess.run` fallback handling.
 
 ## [0.1.14] - 2026-12-26

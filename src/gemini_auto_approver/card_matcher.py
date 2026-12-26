@@ -28,6 +28,16 @@ AX_SHORTCUT_SUFFIX_RE = re.compile(
     r"[，,]\s*(?:键盘快捷键为|keyboard shortcut).*$",
     re.IGNORECASE,
 )
+_TRAILING_SHORTCUT_HINT_RE = re.compile(
+    r"(?:\s*\(\s*(?:esc|⎋|escape|⌘\s*[↩↵⏎⌅]|cmd\s*\+\s*(?:return|enter)|command\s*\+\s*(?:return|enter)|ctrl\s*\+\s*(?:return|enter)|return|enter)\s*\)"
+    r"|\s+(?:esc|⎋|escape|⌘\s*[↩↵⏎⌅]|cmd\s*\+\s*(?:return|enter)|command\s*\+\s*(?:return|enter)|ctrl\s*\+\s*(?:return|enter)|return|enter))\s*$",
+    re.IGNORECASE,
+)
+_ESCAPE_SHORTCUT_RE = re.compile(r"(?:^|[\s(])(?:esc|⎋|escape)(?:$|[\s)\]])", re.IGNORECASE)
+_CONFIRM_SHORTCUT_RE = re.compile(
+    r"(?:⌘\s*[↩↵⏎⌅]|(?:cmd|command|ctrl)\s*\+\s*(?:return|enter))",
+    re.IGNORECASE,
+)
 AX_DELETE_GROUP_RE = re.compile(r'AXGroup\s+[("][^\n]*(?:删除|刪除|delete)', re.IGNORECASE)
 AX_GROUP_HEADER_RE = re.compile(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")')
 AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE)
@@ -359,13 +369,43 @@ ALWAYS_ALLOW = frozenset(
 AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
 
 
+def _strip_shortcut_hints(text: str) -> str:
+    cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", text).strip()
+    while True:
+        updated = _TRAILING_SHORTCUT_HINT_RE.sub("", cleaned).strip()
+        if updated == cleaned or not updated:
+            break
+        cleaned = updated
+    return cleaned
+
+
 def normalize_label(raw: str | None) -> str:
     if not raw:
         return ""
     normalized = unicodedata.normalize("NFKC", raw)
     stripped = _ZERO_WIDTH_CONTROL_RE.sub("", normalized)
-    cleaned = AX_SHORTCUT_SUFFIX_RE.sub("", stripped).strip()
+    cleaned = _strip_shortcut_hints(stripped)
     return " ".join(cleaned.casefold().replace("’", "'").split())
+
+
+def _parse_button_entries(tree_markdown: str) -> list[tuple[int, str, bool, bool]]:
+    """Return (row_index, normalized_label, has_escape_shortcut, has_confirm_shortcut) tuples."""
+    if not tree_markdown:
+        return []
+    entries: list[tuple[int, str, bool, bool]] = []
+    for line in tree_markdown.splitlines():
+        match = AX_BUTTON_LINE_RE.match(line)
+        if not match or not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
+            continue
+        raw_label = match.group(2) or match.group(3) or ""
+        normalized_raw = " ".join(_ZERO_WIDTH_CONTROL_RE.sub("", unicodedata.normalize("NFKC", raw_label)).split())
+        label = normalize_label(raw_label)
+        if is_excluded_approval_button(line, label):
+            continue
+        has_escape = bool(_ESCAPE_SHORTCUT_RE.search(normalized_raw))
+        has_confirm = bool(_CONFIRM_SHORTCUT_RE.search(normalized_raw))
+        entries.append((int(match.group(1)), label, has_escape, has_confirm))
+    return entries
 
 
 def normalize_label_set(labels: tuple[str, ...] | frozenset[str] | None) -> frozenset[str]:
@@ -394,19 +434,106 @@ def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
 
 def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
     """Extract pressable (row_index, normalized_label) pairs from AX tree markdown."""
-    if not tree_markdown:
-        return []
-    buttons: list[tuple[int, str]] = []
-    for line in tree_markdown.splitlines():
-        match = AX_BUTTON_LINE_RE.match(line)
-        if not match or not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
-            continue
-        raw_label = match.group(2) or match.group(3) or ""
-        label = normalize_label(raw_label)
-        if is_excluded_approval_button(line, label):
-            continue
-        buttons.append((int(match.group(1)), label))
-    return buttons
+    return [(row, label) for row, label, _esc, _confirm in _parse_button_entries(tree_markdown)]
+
+
+def _select_button_entries(
+    entries: list[tuple[int, str, bool, bool]],
+    snapshot_id: str,
+    *,
+    prefer: bool,
+    verified_local: bool,
+    prefer_persistent: bool = False,
+    approve_all_buttons: bool = False,
+    allow_positional_fallback: bool | None = None,
+    extra_always_allow: frozenset[str] = frozenset(),
+    extra_conversation_allow: frozenset[str] = frozenset(),
+    extra_allow: frozenset[str] = frozenset(),
+    extra_allow_once: frozenset[str] = frozenset(),
+    extra_deny: frozenset[str] = frozenset(),
+    ignore_labels: frozenset[str] = frozenset(),
+    in_card_group: bool = False,
+) -> tuple[str, str] | None:
+    if ignore_labels:
+        entries = [(row, label, esc, confirm) for row, label, esc, confirm in entries if label not in ignore_labels]
+    deny_set = DENY_LABELS | extra_deny
+    core_allow_set = (
+        ALWAYS_ALLOW
+        | extra_always_allow
+        | CONVERSATION_ALLOW
+        | extra_conversation_allow
+        | ALLOW
+        | extra_allow
+        | ALLOW_ONCE
+        | extra_allow_once
+    )
+    has_deny = any(label in deny_set or esc for _, label, esc, _ in entries)
+    is_two_button_allow_skip = (
+        len(entries) == 2
+        and any(label in SKIP_LABELS for _, label, _, _ in entries)
+        and any(label in core_allow_set for _, label, _, _ in entries)
+    )
+    has_shortcut_pair = (
+        2 <= len(entries) <= 4
+        and any(esc for _, _, esc, _ in entries)
+        and any(confirm for _, _, _, confirm in entries)
+    )
+    if not has_deny and not is_two_button_allow_skip and not (in_card_group and has_shortcut_pair):
+        return None
+    always_set = ALWAYS_ALLOW | extra_always_allow
+    always = [(row, label) for row, label, _esc, _confirm in entries if label in always_set]
+    if always:
+        row, label = always[-1]
+        return f"{snapshot_id}:{row}", label
+    conv_set = CONVERSATION_ALLOW | extra_conversation_allow
+    if prefer_persistent:
+        scoped = [(row, label) for row, label, _esc, _confirm in entries if label in conv_set]
+        if scoped:
+            row, label = scoped[-1]
+            return f"{snapshot_id}:{row}", label
+    if prefer and verified_local and len(entries) == 3:
+        scoped = [(row, label) for row, label, _esc, _confirm in entries if label in conv_set]
+        if len(scoped) == 1 and any(label in (ALLOW_ONCE | extra_allow_once) for _, label, _, _ in entries):
+            row, label = scoped[0]
+            return f"{snapshot_id}:{row}", label
+    allow_set = ALLOW | extra_allow | (EXTENDED_ALLOW if approve_all_buttons else frozenset())
+    if prefer and verified_local and len(entries) == 2:
+        for row, label, _esc, _confirm in entries:
+            if label in allow_set:
+                return f"{snapshot_id}:{row}", label
+    allow_once_set = ALLOW_ONCE | extra_allow_once
+    if prefer and not prefer_persistent and not approve_all_buttons:
+        priorities: tuple[frozenset[str], ...] = (allow_once_set,)
+    else:
+        priorities = (
+            (always_set, conv_set, allow_set, allow_once_set)
+            if prefer_persistent
+            else (always_set, allow_set, allow_once_set)
+        )
+    for priority_group in priorities:
+        matches = [(row, lbl) for row, lbl, _esc, _confirm in entries if lbl in priority_group and lbl not in deny_set]
+        if matches:
+            row, label = matches[-1]
+            return f"{snapshot_id}:{row}", label
+    if in_card_group and has_shortcut_pair:
+        confirmed = [(row, lbl) for row, lbl, esc, confirm in entries if confirm and not esc and lbl not in deny_set]
+        if confirmed:
+            row, label = confirmed[-1]
+            return f"{snapshot_id}:{row}", label
+    use_positional = approve_all_buttons if allow_positional_fallback is None else allow_positional_fallback
+    if use_positional:
+        non_deny = [
+            (row, lbl)
+            for row, lbl, esc, _confirm in entries
+            if lbl not in deny_set
+            and not esc
+            and lbl not in SKIP_LABELS
+            and not DESTRUCTIVE_ACTION_RE.search(lbl)
+        ]
+        if 1 <= len(non_deny) <= 2:
+            row, label = non_deny[-1]
+            return f"{snapshot_id}:{row}", label
+    return None
 
 
 def select_button(
@@ -425,77 +552,22 @@ def select_button(
     extra_deny: frozenset[str] = frozenset(),
     ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
-    if ignore_labels:
-        buttons = [(row, label) for row, label in buttons if label not in ignore_labels]
-    deny_set = DENY_LABELS | extra_deny
-    core_allow_set = (
-        ALWAYS_ALLOW
-        | extra_always_allow
-        | CONVERSATION_ALLOW
-        | extra_conversation_allow
-        | ALLOW
-        | extra_allow
-        | ALLOW_ONCE
-        | extra_allow_once
+    entries = [(row, label, False, False) for row, label in buttons]
+    return _select_button_entries(
+        entries,
+        snapshot_id,
+        prefer=prefer,
+        verified_local=verified_local,
+        prefer_persistent=prefer_persistent,
+        approve_all_buttons=approve_all_buttons,
+        allow_positional_fallback=allow_positional_fallback,
+        extra_always_allow=extra_always_allow,
+        extra_conversation_allow=extra_conversation_allow,
+        extra_allow=extra_allow,
+        extra_allow_once=extra_allow_once,
+        extra_deny=extra_deny,
+        ignore_labels=ignore_labels,
     )
-    has_deny = any(label in deny_set for _, label in buttons)
-    is_two_button_allow_skip = (
-        len(buttons) == 2
-        and any(label in SKIP_LABELS for _, label in buttons)
-        and any(label in core_allow_set for _, label in buttons)
-    )
-    if not has_deny and not is_two_button_allow_skip:
-        return None
-    always_set = ALWAYS_ALLOW | extra_always_allow
-    always = [(row, label) for row, label in buttons if label in always_set]
-    if always:
-        row, label = always[-1]
-        return f"{snapshot_id}:{row}", label
-    conv_set = CONVERSATION_ALLOW | extra_conversation_allow
-    if prefer_persistent:
-        scoped = [(row, label) for row, label in buttons if label in conv_set]
-        if scoped:
-            row, label = scoped[-1]
-            return f"{snapshot_id}:{row}", label
-    if prefer and verified_local and len(buttons) == 3:
-        scoped = [(row, label) for row, label in buttons if label in conv_set]
-        if len(scoped) == 1 and any(label in (ALLOW_ONCE | extra_allow_once) for _, label in buttons):
-            row, label = scoped[0]
-            return f"{snapshot_id}:{row}", label
-    # Legacy local tools present only Allow and Cancel. That pair does
-    # not offer a persistent grant. Keep it bound to the current chat.
-    allow_set = ALLOW | extra_allow | (EXTENDED_ALLOW if approve_all_buttons else frozenset())
-    if prefer and verified_local and len(buttons) == 2:
-        for row, label in buttons:
-            if label in allow_set:
-                return f"{snapshot_id}:{row}", label
-    allow_once_set = ALLOW_ONCE | extra_allow_once
-    if prefer and not prefer_persistent and not approve_all_buttons:
-        priorities: tuple[frozenset[str], ...] = (allow_once_set,)
-    else:
-        priorities = (
-            (always_set, conv_set, allow_set, allow_once_set)
-            if prefer_persistent
-            else (always_set, allow_set, allow_once_set)
-        )
-    for priority_group in priorities:
-        matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
-        if matches:
-            row, label = matches[-1]
-            return f"{snapshot_id}:{row}", label
-    use_positional = approve_all_buttons if allow_positional_fallback is None else allow_positional_fallback
-    if use_positional:
-        # Language-agnostic fallback inside a verified confirmation group: pick the last non-deny button
-        # (in 3-button cards this is the persistent option; in 2-button cards this is the affirm button).
-        non_deny = [
-            (row, lbl)
-            for row, lbl in buttons
-            if lbl not in deny_set and lbl not in SKIP_LABELS and not DESTRUCTIVE_ACTION_RE.search(lbl)
-        ]
-        if 1 <= len(non_deny) <= 2:
-            row, label = non_deny[-1]
-            return f"{snapshot_id}:{row}", label
-    return None
 
 
 def is_question_group(group_text: str) -> bool:
@@ -511,10 +583,10 @@ def is_question_group(group_text: str) -> bool:
     return False
 
 
-def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, list[tuple[int, str]]]]:
+def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, list[tuple[int, str, bool, bool]]]]:
     """Return (AXGroup subtree, parsed buttons) pairs excluding window/composer chrome."""
     lines = tree_markdown.splitlines()
-    groups: list[tuple[str, list[tuple[int, str]]]] = []
+    groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = []
     named_chunks: dict[str, list[str]] = {}
     for index, line in enumerate(lines):
         if "AXGroup" not in line:
@@ -526,10 +598,10 @@ def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, lis
         chunk = "\n".join(lines[index:end])
         if NON_CARD_GROUP_RE.search(chunk):
             continue
-        buttons = parse_ax_buttons(chunk)
-        if not buttons:
+        entries = _parse_button_entries(chunk)
+        if not entries:
             continue
-        groups.append((chunk, buttons))
+        groups.append((chunk, entries))
         match = AX_GROUP_HEADER_RE.search(line)
         if match is not None:
             label = match.group(1)[1:-1].strip()
@@ -541,9 +613,9 @@ def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, lis
         if len(chunks) > 1:
             merged = "\n".join(chunks)
             if not NON_CARD_GROUP_RE.search(merged):
-                merged_buttons = parse_ax_buttons(merged)
-                if merged_buttons:
-                    groups.append((merged, merged_buttons))
+                merged_entries = _parse_button_entries(merged)
+                if merged_entries:
+                    groups.append((merged, merged_entries))
     return groups
 
 
@@ -628,24 +700,24 @@ def find_approval_button(
     )
     if approve_all_buttons or prefer_persistent_allow:
         card_groups = _extract_card_groups_with_buttons(tree_markdown)
-        for group, group_buttons in reversed(card_groups):
+        for group, group_entries in reversed(card_groups):
             if DESTRUCTIVE_CARD_CONTEXT_RE.search(group):
                 continue
             if skip_questions and is_question_group(group):
                 continue
-            if not (2 <= len(group_buttons) <= 4):
+            if not (2 <= len(group_entries) <= 4):
                 continue
-            choice = select_button(group_buttons, snapshot_id, **kwargs)
+            choice = _select_button_entries(group_entries, snapshot_id, in_card_group=True, **kwargs)
             if choice is not None:
                 return choice
         if skip_questions and QUESTION_WIDGET_RE.search(tree_markdown):
             return None
-        return select_button(
-            parse_ax_buttons(tree_markdown),
+        return _select_button_entries(
+            _parse_button_entries(tree_markdown),
             snapshot_id,
             **{**kwargs, "allow_positional_fallback": False},
         )
-    return select_button(parse_ax_buttons(tree_markdown), snapshot_id, **kwargs)
+    return _select_button_entries(_parse_button_entries(tree_markdown), snapshot_id, **kwargs)
 
 
 def find_local_approval_button(
@@ -692,7 +764,7 @@ def find_local_approval_button(
         elif (
             not NON_CARD_GROUP_RE.search(chunk)
             and not any("\n" not in sub and "AXGroup" in sub for sub in lines[index + 1 : end])
-            and LOCAL_MACHINE_CARD_RE.search(chunk)
+            and (LOCAL_MACHINE_CARD_RE.search(chunk) or _parse_button_entries(chunk))
             and parse_ax_buttons(chunk)
         ):
             leaf_groups.append(chunk)
@@ -703,22 +775,29 @@ def find_local_approval_button(
             continue
         if skip_questions and is_question_group(group):
             continue
-        if LOCAL_MACHINE_CARD_RE.search(group):
-            group_buttons = parse_ax_buttons(group)
-            choice = select_button(
-                group_buttons,
+        group_entries = _parse_button_entries(group)
+        has_local_text = bool(LOCAL_MACHINE_CARD_RE.search(group))
+        has_shortcut_card = (
+            2 <= len(group_entries) <= 4
+            and any(esc for _, _, esc, _ in group_entries)
+            and any(confirm for _, _, _, confirm in group_entries)
+        )
+        if has_local_text or (approve_all_buttons and has_shortcut_card):
+            choice = _select_button_entries(
+                group_entries,
                 snapshot_id,
                 prefer=prefer,
                 verified_local=current is not None,
                 prefer_persistent=prefer_persistent_allow,
                 approve_all_buttons=approve_all_buttons,
-                allow_positional_fallback=approve_all_buttons and (2 <= len(group_buttons) <= 4),
+                allow_positional_fallback=approve_all_buttons and (2 <= len(group_entries) <= 4),
                 extra_always_allow=extra_always_allow,
                 extra_conversation_allow=extra_conversation_allow,
                 extra_allow=extra_allow,
                 extra_allow_once=extra_allow_once,
                 extra_deny=extra_deny,
                 ignore_labels=ignore_labels,
+                in_card_group=True,
             )
             if choice is not None:
                 if found is not None and choice != found:
@@ -739,10 +818,10 @@ def find_local_approval_button(
                 and not DESTRUCTIVE_CARD_CONTEXT_RE.search(tail_chunk)
                 and not (skip_questions and is_question_group(tail_chunk))
             ):
-                tail_buttons = parse_ax_buttons(tail_chunk)
-                if 2 <= len(tail_buttons) <= 4:
-                    found = select_button(
-                        tail_buttons,
+                tail_entries = _parse_button_entries(tail_chunk)
+                if 2 <= len(tail_entries) <= 4:
+                    found = _select_button_entries(
+                        tail_entries,
                         snapshot_id,
                         prefer=prefer,
                         verified_local=current is not None,
@@ -755,5 +834,6 @@ def find_local_approval_button(
                         extra_allow_once=extra_allow_once,
                         extra_deny=extra_deny,
                         ignore_labels=ignore_labels,
+                        in_card_group=True,
                     )
     return found
