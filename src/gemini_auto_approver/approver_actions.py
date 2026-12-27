@@ -87,7 +87,10 @@ def build_window_query(config: Any, *, include_local: bool, include_sidebar: boo
         *config.extra_deny,
     )
     extra_terms = list(dict.fromkeys(cleaned for raw in extras if (cleaned := raw.replace("|", " ").strip())))
-    return f"{base}|{'|'.join(extra_terms)}" if extra_terms else base
+    query = f"{base}|{'|'.join(extra_terms)}" if extra_terms else base
+    if getattr(config, "guard_model_downgrade", True):
+        query = f"{query}|tab_stop_model_selector|选择模型|Select model"
+    return query
 
 
 def use_local_mode(config: Any, target_chat_id: str | None) -> bool:
