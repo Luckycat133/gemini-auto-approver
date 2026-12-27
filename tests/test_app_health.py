@@ -138,7 +138,7 @@ def test_defers_when_frontmost_or_offline_or_stale(tmp_path: Path) -> None:
         is_frontmost_fn=lambda: frontmost[0],
         is_online_fn=lambda: online[0],
         is_running_fn=lambda: True,
-        restart_fn=lambda: (restarts.__setitem__(0, restarts[0] + 1) or True),
+        restart_fn=lambda: restarts.__setitem__(0, restarts[0] + 1) or True,
         now_fn=lambda: base.timestamp(),
         monotonic_fn=lambda: 100.0,
     )

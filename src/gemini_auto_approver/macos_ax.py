@@ -9,272 +9,116 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import re
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from collections import OrderedDict
-from ctypes import byref, c_bool, c_char_p, c_double, c_int32, c_int64, c_uint32, c_void_p
 from typing import Any
+
+from .ax_ffi import (
+    _DEFAULT_MAX_ELEMENTS,
+    _DEFAULT_TIMEOUT_MS,
+    _K_AX_VALUE_CGSIZE_TYPE,
+    _K_CF_STRING_ENCODING_UTF8,
+    _LINE_BREAK_RE,
+    _LSAPPINFO_PID_RE,
+    _MAX_AX_DEPTH,
+    _MAX_CONVERSATION_TAIL_CHILDREN,
+    _MAX_OUTLINE_FALLBACK_ROWS,
+    _MAX_SNAPSHOTS,
+    _QUESTION_WIDGET_ROLES,
+    _SKIP_DESCEND_ROLES,
+    AXFFIBindings,
+    _CGSize,
+    _sanitize_single_line,
+)
+from .ax_traversal import AXTreeTraverser
 
 logger = logging.getLogger(__name__)
 
-_K_CF_STRING_ENCODING_UTF8 = 0x08000100
-_K_AX_VALUE_CGSIZE_TYPE = 2
-_MAX_SNAPSHOTS = 4
-_DEFAULT_MAX_ELEMENTS = 4000
-_MAX_AX_DEPTH = 48
-_DEFAULT_TIMEOUT_MS = 20000
-_MAX_OUTLINE_FALLBACK_ROWS = 48
-_MAX_CONVERSATION_TAIL_CHILDREN = 8
-_SKIP_DESCEND_ROLES = frozenset(
-    {
-        "AXScrollBar",
-        "AXMenuBar",
-        "AXToolbar",
-        "AXSplitter",
-        "AXTextArea",
-        "AXImage",
-        "AXUnknown",
-        "AXStaticText",
-        "AXButton",
-        "AXColumn",
-        "AXWebArea",
-    }
-)
-_QUESTION_WIDGET_ROLES = frozenset({"AXRadioButton", "AXCheckBox", "AXTextField"})
-_LSAPPINFO_PID_RE = re.compile(r'"?pid"?\s*=\s*(\d+)', re.IGNORECASE)
-_LINE_BREAK_RE = re.compile(r"[\r\n]+")
 
+class _LegacyFFIProxy:
+    """Adapter for tests that monkeypatch legacy FFI attributes directly on NativeAXRuntime."""
 
-def _sanitize_single_line(text: str) -> str:
-    return _LINE_BREAK_RE.sub(" ", text).strip()
+    def __init__(self, runtime: NativeAXRuntime) -> None:
+        self._rt = runtime
 
+    def _create_application(self, pid: int) -> int:
+        return int(self._rt._asvc.AXUIElementCreateApplication(pid) or 0)
 
-class _CGSize(ctypes.Structure):
-    _fields_ = [("width", c_double), ("height", c_double)]
+    def _retain(self, ref: int | None) -> int | None:
+        return self._rt._retain(ref)
+
+    def _release(self, ref: int | None) -> None:
+        self._rt._release(ref)
+
+    def _is_cf_array(self, ref: int | None) -> bool:
+        arr_tid = getattr(self._rt, "_cf_arr_tid", 1)
+        return bool(ref and self._rt._cf.CFGetTypeID(ctypes.c_void_p(ref)) == arr_tid)
+
+    def _array_count(self, arr_ref: int) -> int:
+        return int(self._rt._cf.CFArrayGetCount(ctypes.c_void_p(arr_ref)))
+
+    def _array_item(self, arr_ref: int, idx: int) -> int:
+        return int(self._rt._cf.CFArrayGetValueAtIndex(ctypes.c_void_p(arr_ref), idx) or 0)
+
+    def _ax_attr(self, elem: int, attr: str) -> int | None:
+        return self._rt._ax_attr(elem, attr)
+
+    def _ax_str(self, elem: int, attr: str) -> str:
+        return self._rt._ax_str(elem, attr)
+
+    def _ax_bool(self, elem: int, attr: str) -> bool | None:
+        return self._rt._ax_bool(elem, attr)
+
+    def _ax_size(self, elem: int) -> tuple[float, float]:
+        ax_size = getattr(self._rt, "_ax_size", None)
+        return ax_size(elem) if callable(ax_size) else (0.0, 0.0)
+
+    def _ax_supports_press(self, elem: int) -> bool:
+        return bool(self._rt._ax_supports_press(elem))
+
+    def _perform_press(self, elem: int) -> int:
+        action_key = self._rt._cfstr("AXPress")
+        try:
+            return int(self._rt._asvc.AXUIElementPerformAction(ctypes.c_void_p(elem), ctypes.c_void_p(action_key)))
+        finally:
+            self._rt._release(action_key)
 
 
 class NativeAXRuntime:
-    """Thin ctypes wrapper over CoreFoundation + ApplicationServices AXUIElement."""
+    """Thin AXUIElement runtime built on CoreFoundation + ApplicationServices FFI."""
 
-    def __init__(self) -> None:
-        self._cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        self._asvc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-
-        self._cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
-        self._cf.CFStringCreateWithCString.restype = c_void_p
-        self._cf.CFStringGetLength.argtypes = [c_void_p]
-        self._cf.CFStringGetLength.restype = c_int64
-        self._cf.CFStringGetCString.argtypes = [c_void_p, c_char_p, c_int64, c_uint32]
-        self._cf.CFStringGetCString.restype = c_bool
-        self._cf.CFGetTypeID.argtypes = [c_void_p]
-        self._cf.CFGetTypeID.restype = c_int64
-        self._cf.CFStringGetTypeID.argtypes = []
-        self._cf.CFStringGetTypeID.restype = c_int64
-        self._cf.CFArrayGetTypeID.argtypes = []
-        self._cf.CFArrayGetTypeID.restype = c_int64
-        self._cf.CFBooleanGetTypeID.argtypes = []
-        self._cf.CFBooleanGetTypeID.restype = c_int64
-        self._cf.CFBooleanGetValue.argtypes = [c_void_p]
-        self._cf.CFBooleanGetValue.restype = c_bool
-        self._cf.CFArrayGetCount.argtypes = [c_void_p]
-        self._cf.CFArrayGetCount.restype = c_int64
-        self._cf.CFArrayGetValueAtIndex.argtypes = [c_void_p, c_int64]
-        self._cf.CFArrayGetValueAtIndex.restype = c_void_p
-        self._cf.CFRetain.argtypes = [c_void_p]
-        self._cf.CFRetain.restype = c_void_p
-        self._cf.CFRelease.argtypes = [c_void_p]
-        self._cf.CFRelease.restype = None
-
-        self._asvc.AXIsProcessTrusted.argtypes = []
-        self._asvc.AXIsProcessTrusted.restype = c_bool
-        self._asvc.AXUIElementCreateApplication.argtypes = [c_int32]
-        self._asvc.AXUIElementCreateApplication.restype = c_void_p
-        self._asvc.AXUIElementCopyAttributeValue.argtypes = [c_void_p, c_void_p, ctypes.POINTER(c_void_p)]
-        self._asvc.AXUIElementCopyAttributeValue.restype = c_int32
-        self._asvc.AXUIElementCopyActionNames.argtypes = [c_void_p, ctypes.POINTER(c_void_p)]
-        self._asvc.AXUIElementCopyActionNames.restype = c_int32
-        self._asvc.AXUIElementPerformAction.argtypes = [c_void_p, c_void_p]
-        self._asvc.AXUIElementPerformAction.restype = c_int32
-        self._asvc.AXValueGetValue.argtypes = [c_void_p, c_int32, c_void_p]
-        self._asvc.AXValueGetValue.restype = c_bool
-
-        self._cf_str_tid = int(self._cf.CFStringGetTypeID())
-        self._cf_arr_tid = int(self._cf.CFArrayGetTypeID())
-        self._cf_bool_tid = int(self._cf.CFBooleanGetTypeID())
-
+    def __init__(self, ffi: AXFFIBindings | None = None) -> None:
+        self._ffi_binding = ffi if ffi is not None else AXFFIBindings()
         self._lock = threading.Lock()
         self._snapshots: OrderedDict[str, dict[int, int]] = OrderedDict()
+        self._traverser = AXTreeTraverser(self._ffi_binding)
+
+    @property
+    def _ffi(self) -> Any:
+        if "_ax_attr" in self.__dict__:
+            return _LegacyFFIProxy(self)
+        binding = self.__dict__.get("_ffi_binding")
+        if binding is None:
+            binding = AXFFIBindings()
+            self.__dict__["_ffi_binding"] = binding
+        return binding
+
+    @_ffi.setter
+    def _ffi(self, value: Any) -> None:
+        self.__dict__["_ffi_binding"] = value
 
     def is_trusted(self) -> bool:
-        try:
-            return bool(self._asvc.AXIsProcessTrusted())
-        except Exception:
-            return False
-
-    def _cfstr(self, text: str) -> int:
-        return int(self._cf.CFStringCreateWithCString(None, text.encode("utf-8"), _K_CF_STRING_ENCODING_UTF8) or 0)
-
-    def _retain(self, ref: int | None) -> int | None:
-        if ref:
-            self._cf.CFRetain(c_void_p(ref))
-        return ref
-
-    def _release(self, ref: int | None) -> None:
-        if ref:
-            self._cf.CFRelease(c_void_p(ref))
-
-    def _py_str(self, ref: int | None) -> str | None:
-        if not ref or int(self._cf.CFGetTypeID(c_void_p(ref))) != self._cf_str_tid:
-            return None
-        length = int(self._cf.CFStringGetLength(c_void_p(ref)))
-        buf_size = max(32, length * 4 + 16)
-        buf = ctypes.create_string_buffer(buf_size)
-        if self._cf.CFStringGetCString(c_void_p(ref), buf, buf_size, _K_CF_STRING_ENCODING_UTF8):
-            return buf.value.decode("utf-8", errors="replace")
-        return None
-
-    def _py_bool(self, ref: int | None) -> bool | None:
-        if not ref or int(self._cf.CFGetTypeID(c_void_p(ref))) != self._cf_bool_tid:
-            return None
-        return bool(self._cf.CFBooleanGetValue(c_void_p(ref)))
-
-    def _ax_attr(self, elem: int, attr: str) -> int | None:
-        key = self._cfstr(attr)
-        if not key:
-            return None
-        out = c_void_p()
-        try:
-            err = int(self._asvc.AXUIElementCopyAttributeValue(c_void_p(elem), c_void_p(key), byref(out)))
-        finally:
-            self._release(key)
-        if err != 0 or not out.value:
-            return None
-        return int(out.value)
-
-    def _ax_str(self, elem: int, attr: str) -> str:
-        ref = self._ax_attr(elem, attr)
-        if not ref:
-            return ""
-        try:
-            return self._py_str(ref) or ""
-        finally:
-            self._release(ref)
-
-    def _ax_bool(self, elem: int, attr: str) -> bool | None:
-        ref = self._ax_attr(elem, attr)
-        if not ref:
-            return None
-        try:
-            return self._py_bool(ref)
-        finally:
-            self._release(ref)
-
-    def _ax_size(self, elem: int) -> tuple[float, float]:
-        ref = self._ax_attr(elem, "AXSize")
-        if not ref:
-            return 0.0, 0.0
-        try:
-            size = _CGSize()
-            if self._asvc.AXValueGetValue(c_void_p(ref), _K_AX_VALUE_CGSIZE_TYPE, byref(size)):
-                return float(size.width), float(size.height)
-            return 0.0, 0.0
-        finally:
-            self._release(ref)
-
-    def _ax_supports_press(self, elem: int) -> bool:
-        out = c_void_p()
-        err = int(self._asvc.AXUIElementCopyActionNames(c_void_p(elem), byref(out)))
-        if err != 0 or not out.value:
-            return False
-        arr = int(out.value)
-        try:
-            if int(self._cf.CFGetTypeID(c_void_p(arr))) != self._cf_arr_tid:
-                return False
-            count = int(self._cf.CFArrayGetCount(c_void_p(arr)))
-            for idx in range(count):
-                item = int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr), idx) or 0)
-                if self._py_str(item) == "AXPress":
-                    return True
-            return False
-        finally:
-            self._release(arr)
+        return self._ffi.is_trusted()
 
     def _ax_child_static_text(self, elem: int) -> str:
-        children_ref = self._ax_attr(elem, "AXChildren")
-        if not children_ref:
-            return ""
-        parts: list[str] = []
-        try:
-            if int(self._cf.CFGetTypeID(c_void_p(children_ref))) != self._cf_arr_tid:
-                return ""
-            count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
-            for cidx in range(count):
-                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
-                if not child:
-                    continue
-                if self._ax_str(child, "AXRole") == "AXStaticText":
-                    text = (
-                        self._ax_str(child, "AXValue")
-                        or self._ax_str(child, "AXTitle")
-                        or self._ax_str(child, "AXDescription")
-                    ).strip()
-                    if text:
-                        parts.append(text)
-        finally:
-            self._release(children_ref)
-        return " ".join(parts)
+        return self._traverser.child_static_text(elem)
 
     def _ax_card_group_label(self, elem: int) -> str:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
-        children_ref = self._ax_attr(elem, "AXChildren")
-        if not children_ref:
-            return ""
-        first_text = ""
-        has_button = False
-        try:
-            if int(self._cf.CFGetTypeID(c_void_p(children_ref))) != self._cf_arr_tid:
-                return ""
-            count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
-            if count < 2 or count > 12:
-                return ""
-            for cidx in range(count):
-                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
-                if not child:
-                    continue
-                crole = self._ax_str(child, "AXRole")
-                if crole in {"AXTextArea", "AXOutline", "AXScrollArea", "AXSplitGroup"}:
-                    return ""
-                if crole == "AXButton":
-                    has_button = True
-                elif crole == "AXStaticText" and not first_text:
-                    text = _sanitize_single_line(
-                        self._ax_str(child, "AXValue")
-                        or self._ax_str(child, "AXTitle")
-                        or self._ax_str(child, "AXDescription")
-                    )
-                    if text:
-                        first_text = text[:120]
-                elif crole == "AXGroup" and not has_button:
-                    sub_ref = self._ax_attr(child, "AXChildren")
-                    if sub_ref:
-                        try:
-                            if int(self._cf.CFGetTypeID(c_void_p(sub_ref))) == self._cf_arr_tid:
-                                sub_count = int(self._cf.CFArrayGetCount(c_void_p(sub_ref)))
-                                if 1 <= sub_count <= 6:
-                                    for sidx in range(sub_count):
-                                        sub = int(self._cf.CFArrayGetValueAtIndex(c_void_p(sub_ref), sidx) or 0)
-                                        if sub and self._ax_str(sub, "AXRole") == "AXButton":
-                                            has_button = True
-                                            break
-                        finally:
-                            self._release(sub_ref)
-        finally:
-            self._release(children_ref)
-        return first_text if (first_text and has_button) else ""
+        return self._traverser.card_group_label(elem)
 
     def _find_pids_by_bundle_id(self, bundle_id: str) -> list[int]:
         try:
@@ -329,7 +173,7 @@ class NativeAXRuntime:
             self._snapshots.clear()
         for snap_map in snapshots:
             for ref in snap_map.values():
-                self._release(ref)
+                self._ffi._release(ref)
 
     def _store_snapshot(self, elements: dict[int, int]) -> str:
         snap_id = f"ax-{uuid.uuid4().hex[:12]}"
@@ -341,55 +185,79 @@ class NativeAXRuntime:
                 evicted.append(old_map)
         for old_map in evicted:
             for ref in old_map.values():
-                self._release(ref)
+                self._ffi._release(ref)
         return snap_id
 
     def list_windows(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
         windows: list[dict[str, Any]] = []
         for pid in self._find_app_pids(app_name, bundle_id=bundle_id):
-            app_ref = int(self._asvc.AXUIElementCreateApplication(pid) or 0)
+            app_ref = self._ffi._create_application(pid)
             if not app_ref:
                 continue
             try:
-                wins_ref = self._ax_attr(app_ref, "AXWindows")
+                wins_ref = self._ffi._ax_attr(app_ref, "AXWindows")
                 if not wins_ref:
                     continue
                 try:
-                    if int(self._cf.CFGetTypeID(c_void_p(wins_ref))) != self._cf_arr_tid:
+                    if not self._ffi._is_cf_array(wins_ref):
                         continue
-                    count = int(self._cf.CFArrayGetCount(c_void_p(wins_ref)))
+                    count = self._ffi._array_count(wins_ref)
                     for idx in range(count):
-                        win_ref = int(self._cf.CFArrayGetValueAtIndex(c_void_p(wins_ref), idx) or 0)
+                        win_ref = self._ffi._array_item(wins_ref, idx)
                         if not win_ref:
                             continue
-                        width, height = self._ax_size(win_ref)
+                        width, height = self._ffi._ax_size(win_ref)
                         windows.append(
                             {
                                 "pid": pid,
                                 "window_id": idx,
                                 "layer": 0,
-                                "title": self._ax_str(win_ref, "AXTitle"),
+                                "title": self._ffi._ax_str(win_ref, "AXTitle"),
                                 "bounds": {"width": width, "height": height},
                             }
                         )
                 finally:
-                    self._release(wins_ref)
+                    self._ffi._release(wins_ref)
             finally:
-                self._release(app_ref)
+                self._ffi._release(app_ref)
         return {"windows": windows}
 
     def list_apps(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
         apps: list[dict[str, Any]] = []
         for pid in self._find_app_pids(app_name, bundle_id=bundle_id):
-            app_ref = int(self._asvc.AXUIElementCreateApplication(pid) or 0)
+            app_ref = self._ffi._create_application(pid)
             if not app_ref:
                 continue
             try:
-                frontmost = self._ax_bool(app_ref, "AXFrontmost")
+                frontmost = self._ffi._ax_bool(app_ref, "AXFrontmost")
                 apps.append({"pid": pid, "name": app_name, "bundle_id": bundle_id, "active": frontmost})
             finally:
-                self._release(app_ref)
+                self._ffi._release(app_ref)
         return {"apps": apps}
+
+    def _copy_window_root(self, pid: int, window_id: int) -> int | None:
+        app_ref = self._ffi._create_application(pid)
+        if not app_ref:
+            return None
+        try:
+            wins_ref = self._ffi._ax_attr(app_ref, "AXWindows")
+            if not wins_ref:
+                return None
+            try:
+                if not self._ffi._is_cf_array(wins_ref):
+                    return None
+                count = self._ffi._array_count(wins_ref)
+                if window_id < 0 or window_id >= count:
+                    return None
+                root = self._ffi._array_item(wins_ref, window_id)
+                if not root:
+                    return None
+                self._ffi._retain(root)
+                return root
+            finally:
+                self._ffi._release(wins_ref)
+        finally:
+            self._ffi._release(app_ref)
 
     def get_window_state(
         self,
@@ -400,219 +268,17 @@ class NativeAXRuntime:
         max_elements: int = _DEFAULT_MAX_ELEMENTS,
         timeout_ms: int = _DEFAULT_TIMEOUT_MS,
     ) -> dict[str, Any] | None:
-        app_ref = int(self._asvc.AXUIElementCreateApplication(pid) or 0)
-        if not app_ref:
+        root = self._copy_window_root(pid, window_id)
+        if not root:
             return None
-        query_terms = [term.strip().casefold() for term in query.split("|") if term.strip()]
-        deadline = time.monotonic() + max(0.5, timeout_ms / 1000.0)
-        try:
-            wins_ref = self._ax_attr(app_ref, "AXWindows")
-            if not wins_ref:
-                return None
-            try:
-                if int(self._cf.CFGetTypeID(c_void_p(wins_ref))) != self._cf_arr_tid:
-                    return None
-                count = int(self._cf.CFArrayGetCount(c_void_p(wins_ref)))
-                if window_id < 0 or window_id >= count:
-                    return None
-                root = int(self._cf.CFArrayGetValueAtIndex(c_void_p(wins_ref), window_id) or 0)
-                if not root:
-                    return None
-                self._retain(root)
-            finally:
-                self._release(wins_ref)
-        finally:
-            self._release(app_ref)
-
-        retained_elements: dict[int, int] = {}
-        stack: list[tuple[int, tuple[str, ...], str, int]] = [(root, (), "", 0)]
-        lines: list[str] = []
-        visited = 0
-        row_idx = 0
-        depth_capped = False
-        last_groups: tuple[str, ...] = ()
-        element_cap = max(1, int(max_elements))
-
-        def append_context(groups: tuple[str, ...], line: str) -> None:
-            nonlocal last_groups
-            common = 0
-            while common < len(groups) and common < len(last_groups) and groups[common] == last_groups[common]:
-                common += 1
-            for depth in range(common, len(groups)):
-                lines.append("  " * depth + f"- AXGroup ({groups[depth]})")
-            lines.append("  " * len(groups) + line)
-            last_groups = groups
-
-        def enqueue_array(
-            arr_ref: int,
-            groups: tuple[str, ...],
-            parent_role: str,
-            depth: int,
-            *,
-            reverse: bool = False,
-            tail_limit: int | None = None,
-            head_limit: int | None = None,
-        ) -> None:
-            nonlocal depth_capped
-            if depth >= _MAX_AX_DEPTH:
-                depth_capped = True
-                return
-            if int(self._cf.CFGetTypeID(c_void_p(arr_ref))) != self._cf_arr_tid:
-                return
-            child_count = int(self._cf.CFArrayGetCount(c_void_p(arr_ref)))
-            if child_count <= 0:
-                return
-            start = 0
-            stop = child_count
-            if tail_limit is not None and child_count > tail_limit:
-                start = child_count - tail_limit
-            elif head_limit is not None and child_count > head_limit:
-                stop = head_limit
-            indices = range(stop - 1, start - 1, -1) if reverse else range(start, stop)
-            for cidx in indices:
-                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), cidx) or 0)
-                if child:
-                    self._retain(child)
-                    stack.append((child, groups, parent_role, depth + 1))
-
-        try:
-            win_title = _sanitize_single_line(self._ax_str(root, "AXTitle")).replace('"', "'")
-            lines.append(f'- [0] AXWindow "{win_title}"')
-            while stack and visited < element_cap and time.monotonic() < deadline:
-                cur, groups, parent_role, depth = stack.pop()
-                visited += 1
-                keep_cur = False
-                try:
-                    role = self._ax_str(cur, "AXRole")
-                    if role == "AXButton":
-                        title = _sanitize_single_line(self._ax_str(cur, "AXTitle"))
-                        desc = _sanitize_single_line(self._ax_str(cur, "AXDescription"))
-                        ident = _sanitize_single_line(self._ax_str(cur, "AXIdentifier"))
-                        if not title and not desc:
-                            desc = _sanitize_single_line(self._ax_child_static_text(cur))
-                        label = title or desc
-                        haystack = f"{role} {label} {ident}".casefold()
-                        if not query_terms or any(term in haystack for term in query_terms):
-                            enabled = self._ax_bool(cur, "AXEnabled")
-                            pressable = self._ax_supports_press(cur)
-                            row_idx += 1
-                            if title and not ident.startswith("sidebar.conversation."):
-                                safe_title = title.replace('"', "'")
-                                label_part = f'"{safe_title}"'
-                            else:
-                                safe_desc = (desc or title).replace("(", "[").replace(")", "]")
-                                label_part = f"({safe_desc})"
-                            meta_parts: list[str] = []
-                            if ident:
-                                meta_parts.append(f"id={ident}")
-                            if pressable:
-                                meta_parts.append("actions=press")
-                            if enabled is False:
-                                meta_parts.append("disabled=true")
-                            meta = f" [{' '.join(meta_parts)}]" if meta_parts else ""
-                            append_context(groups, f"- [{row_idx}] AXButton {label_part}{meta}")
-                            if pressable and enabled is not False:
-                                retained_elements[row_idx] = cur
-                                keep_cur = True
-                    elif role in _QUESTION_WIDGET_ROLES:
-                        label = _sanitize_single_line(
-                            self._ax_str(cur, "AXTitle") or self._ax_str(cur, "AXDescription")
-                        )
-                        safe_label = label.replace("(", "[").replace(")", "]")
-                        haystack = f"{role} {label}".casefold()
-                        if not query_terms or any(term in haystack for term in query_terms):
-                            row_idx += 1
-                            append_context(groups, f"- [{row_idx}] {role} ({safe_label})")
-                    elif role == "AXGroup":
-                        group_label = _sanitize_single_line(
-                            self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")
-                        )
-                        if not group_label:
-                            group_label = self._ax_card_group_label(cur)
-                        lowered = group_label.casefold()
-                        safe_group = group_label.replace("(", "[").replace(")", "]")
-                        if group_label and ("删除" in group_label or "刪除" in group_label or "delete" in lowered):
-                            row_idx += 1
-                            append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
-                        if group_label:
-                            groups = (*groups, safe_group)
-                    elif role == "AXStaticText":
-                        text = _sanitize_single_line(
-                            self._ax_str(cur, "AXValue")
-                            or self._ax_str(cur, "AXTitle")
-                            or self._ax_str(cur, "AXDescription")
-                        )
-                        if text and (not query_terms or any(term in text.casefold() for term in query_terms)):
-                            safe_text = text.replace('"', "'")
-                            append_context(groups, f'- AXStaticText = "{safe_text}"')
-
-                    if role in _SKIP_DESCEND_ROLES:
-                        continue
-
-                    if role == "AXOutline":
-                        # Bound large sidebars (400+ rows) to currently visible rows first so polling stays <200ms.
-                        vis_ref = self._ax_attr(cur, "AXVisibleRows")
-                        if vis_ref:
-                            try:
-                                if (
-                                    int(self._cf.CFGetTypeID(c_void_p(vis_ref))) == self._cf_arr_tid
-                                    and int(self._cf.CFArrayGetCount(c_void_p(vis_ref))) > 0
-                                ):
-                                    enqueue_array(vis_ref, groups, role, depth)
-                                    continue
-                            finally:
-                                self._release(vis_ref)
-                        children_ref = self._ax_attr(cur, "AXChildren")
-                        if children_ref:
-                            try:
-                                enqueue_array(
-                                    children_ref,
-                                    groups,
-                                    role,
-                                    depth,
-                                    head_limit=_MAX_OUTLINE_FALLBACK_ROWS,
-                                )
-                            finally:
-                                self._release(children_ref)
-                        continue
-
-                    children_ref = self._ax_attr(cur, "AXChildren")
-                    if children_ref:
-                        try:
-                            if role == "AXSplitGroup":
-                                # Inspect conversation pane before sidebar (DFS pops last child first).
-                                enqueue_array(children_ref, groups, role, depth)
-                            elif role == "AXGroup" and parent_role == "AXScrollArea":
-                                # Active confirmation cards sit at the tail; DFS pops last child first.
-                                enqueue_array(
-                                    children_ref,
-                                    groups,
-                                    role,
-                                    depth,
-                                    tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
-                                )
-                            else:
-                                # Preserve natural top-to-bottom / left-to-right order under LIFO pop.
-                                enqueue_array(children_ref, groups, role, depth, reverse=True)
-                        finally:
-                            self._release(children_ref)
-                finally:
-                    if not keep_cur:
-                        self._release(cur)
-        except BaseException:
-            for elem in retained_elements.values():
-                self._release(elem)
-            retained_elements.clear()
-            while stack:
-                self._release(stack.pop()[0])
-            raise
-        finally:
-            truncated = bool(stack) or depth_capped
-            while stack:
-                self._release(stack.pop()[0])
-
-        snap_id = self._store_snapshot(retained_elements)
-        return {"snapshot_id": snap_id, "tree_markdown": "\n".join(lines), "truncated": truncated}
+        traverser = AXTreeTraverser(self._ffi)
+        return traverser.collect_window_state(
+            root,
+            query=query,
+            max_elements=max_elements,
+            timeout_ms=timeout_ms,
+            store_snapshot=self._store_snapshot,
+        )
 
     def click(self, element_token: str) -> dict[str, Any]:
         if ":" not in element_token:
@@ -626,15 +292,13 @@ class NativeAXRuntime:
             snap = self._snapshots.get(snap_id)
             elem = snap.get(row) if snap is not None else None
             if elem:
-                self._retain(elem)
+                self._ffi._retain(elem)
         if not elem:
             return {"error": "snapshot or element expired"}
-        action_key = self._cfstr("AXPress")
         try:
-            err = int(self._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
+            err = self._ffi._perform_press(elem)
         finally:
-            self._release(action_key)
-            self._release(elem)
+            self._ffi._release(elem)
         if err != 0:
             return {"error": f"AXPress failed (code={err})"}
         return {"ok": True, "delivery_mode": "background", "backend": "native_macos_ax"}
@@ -736,3 +400,27 @@ def run_native_ax_tool(tool: str, payload: dict[str, Any]) -> dict[str, Any] | N
             return {"error": "missing element_token"}
         return runtime.click(token)
     return None
+
+
+__all__ = [
+    "AXFFIBindings",
+    "NativeAXRuntime",
+    "_CGSize",
+    "_DEFAULT_MAX_ELEMENTS",
+    "_DEFAULT_TIMEOUT_MS",
+    "_K_AX_VALUE_CGSIZE_TYPE",
+    "_K_CF_STRING_ENCODING_UTF8",
+    "_LINE_BREAK_RE",
+    "_LSAPPINFO_PID_RE",
+    "_MAX_AX_DEPTH",
+    "_MAX_CONVERSATION_TAIL_CHILDREN",
+    "_MAX_OUTLINE_FALLBACK_ROWS",
+    "_MAX_SNAPSHOTS",
+    "_QUESTION_WIDGET_ROLES",
+    "_SKIP_DESCEND_ROLES",
+    "_get_runtime",
+    "_sanitize_single_line",
+    "check_accessibility_status",
+    "native_macos_ax_available",
+    "run_native_ax_tool",
+]

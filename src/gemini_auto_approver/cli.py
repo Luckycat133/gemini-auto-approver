@@ -1,157 +1,64 @@
-"""Command-line interface for gemini-auto-approver."""
+"""Command-line interface for gemini-auto-approve."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
-import os
-import stat
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import replace
-from pathlib import Path
-from typing import Any
 
 from . import __version__
 from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver import AXBackend, MacGeminiApprover
-from .approver_state import (
-    DEFAULT_MAX_STATE_BYTES,
-    ApproverConfig,
-    ScanResult,
-    SymlinkSecurityError,
-    WatchWarningThrottler,
-    _reject_ancestor_symlinks,
-)
+from .approver_state import ScanResult, WatchWarningThrottler
 from .card_matcher import normalize_label_set
+from .cli_config import (
+    DEFAULT_CONFIG_PATH,
+    _config_from_args,
+    _parse_float,
+    _parse_int,
+    _resolve_backend,
+    _resolve_config_path,
+    _resolve_target,
+    _str_tuple,
+    _validate_strict_positive_finite,
+    load_config_file,
+)
+from .cli_format import (
+    _emit_line,
+    _format_doctor_text,
+    _format_scan_text,
+    _timestamp,
+)
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
 
-DEFAULT_CONFIG_PATH = Path.home() / ".config/gemini-auto-approver/config.json"
-
-
-def _str_tuple(raw: Any) -> tuple[str, ...]:
-    if not isinstance(raw, list):
-        return ()
-    return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
-
-
-def _emit_line(text: str, *, flush: bool = False) -> None:
-    try:
-        print(text, flush=flush)
-    except BrokenPipeError:
-        pass
-
-
-def _parse_float(raw: Any, default: float, *, minimum: float | None = None) -> float:
-    if raw is None or isinstance(raw, bool):
-        val = default
-    else:
-        try:
-            val = float(raw)
-        except (TypeError, ValueError):
-            val = default
-        if not math.isfinite(val):
-            val = default
-    if minimum is not None:
-        val = max(minimum, val)
-    return val
-
-
-def _validate_strict_positive_finite(value: float, name: str) -> float:
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a finite number greater than 0, got {value!r}")
-    return value
-
-
-def _parse_int(raw: Any, default: int, *, minimum: int | None = None) -> int:
-    if raw is None or isinstance(raw, bool):
-        val = default
-    else:
-        try:
-            if isinstance(raw, float) and not math.isfinite(raw):
-                val = default
-            else:
-                val = int(raw)
-        except (TypeError, ValueError):
-            val = default
-    if minimum is not None:
-        val = max(minimum, val)
-    return val
-
-
-def _timestamp() -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _resolve_backend(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> str:
-    cfg = file_cfg or {}
-    if args.backend is not None:
-        return str(args.backend)
-    cfg_backend = cfg.get("backend")
-    if cfg_backend in {"native", "cua-driver", "auto"}:
-        return str(cfg_backend)
-    return "native"
-
-
-def _resolve_target(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> tuple[str, str | None]:
-    cfg = file_cfg or {}
-    if args.app is not None:
-        app_name = str(args.app)
-    else:
-        raw_app = cfg.get("app_name")
-        app_name = str(raw_app).strip() if isinstance(raw_app, str) and raw_app.strip() else APP_NAME
-    if args.bundle_id is not None:
-        bundle_id: str | None = args.bundle_id
-    else:
-        raw_bundle = cfg.get("bundle_id")
-        bundle_id = str(raw_bundle).strip() if isinstance(raw_bundle, str) and raw_bundle.strip() else None
-    return app_name, bundle_id
-
-
-def load_config_file(path: Path | None, *, max_bytes: int = DEFAULT_MAX_STATE_BYTES) -> dict[str, Any]:
-    """Load optional JSON configuration file with strict error reporting and symlink checks."""
-    if path is None:
-        return {}
-    target = Path(path)
-    _reject_ancestor_symlinks(target.parent)
-    if target.is_symlink():
-        raise SymlinkSecurityError(f"Refusing to load symlinked config file: {target}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(target, flags)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Config path is not a regular file: {target}")
-        if st.st_size > max_bytes:
-            raise ValueError(f"Config file exceeds max size ({max_bytes} bytes): {target}")
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            fd = -1
-            data = json.load(handle)
-    except Exception:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        raise
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected JSON object in config file: {target}")
-    return data
-
-
-def _resolve_config_path(args: argparse.Namespace) -> Path | None:
-    if getattr(args, "no_config", False):
-        return None
-    explicit = getattr(args, "config", None)
-    if explicit:
-        return Path(explicit).expanduser()
-    env_path = os.getenv("GEMINI_AUTO_APPROVER_CONFIG", "").strip()
-    if env_path:
-        return Path(env_path).expanduser()
-    return None
+__all__ = [
+    "DEFAULT_CONFIG_PATH",
+    "MacGeminiApprover",
+    "_add_common_scan_args",
+    "_add_target_args",
+    "_config_from_args",
+    "_emit_line",
+    "_format_doctor_text",
+    "_format_scan_text",
+    "_parse_float",
+    "_parse_int",
+    "_resolve_backend",
+    "_resolve_config_path",
+    "_resolve_target",
+    "_str_tuple",
+    "_timestamp",
+    "_validate_strict_positive_finite",
+    "build_parser",
+    "check_accessibility_status",
+    "load_config_file",
+    "main",
+    "native_macos_ax_available",
+    "time",
+]
 
 
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
@@ -256,100 +163,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _format_scan_text(result: ScanResult, *, dry_run: bool) -> str:
-    if not result.actions:
-        suffix = f" (skipped: {', '.join(result.skipped_reasons)})" if result.skipped_reasons else ""
-        return f"Scanned {result.windows_scanned} window(s): no matching approval cards found.{suffix}"
-    lines = [
-        f"Scanned {result.windows_scanned} window(s): "
-        f"{result.matched_count} matched, {result.approved_count} approved" + (" [dry-run]" if dry_run else "")
-    ]
-    for action in result.actions:
-        mode = "DRY-RUN" if action.dry_run else ("APPROVED" if action.clicked and not action.error else "FAILED")
-        if action.clicked and action.verified_dismissed is False:
-            mode = "UNVERIFIED"
-        target = f" chat={action.chat_id}" if action.chat_id else ""
-        verified = "" if action.verified_dismissed is None else f" dismissed={action.verified_dismissed}"
-        err = f" error={action.error}" if action.error else ""
-        lines.append(f"  - [{mode}] button={action.button_label!r} token={action.element_token}{target}{verified}{err}")
-    return "\n".join(lines)
-
-
-def _format_doctor_text(status: dict[str, Any]) -> str:
-    if status.get("backend") == "cua-driver":
-        return "\n".join(
-            [
-                f"cua-driver found: {'yes' if status['driver_found'] else 'no'}",
-                f"Gemini.app windows: {status['window_count'] if status['windows_readable'] else 'unavailable'}",
-                f"Status: {'READY' if status['ready'] else 'NOT READY'}",
-            ]
-        )
-    lines = [
-        f"Platform: {status['platform']} ({'macOS' if status['macos'] else 'unsupported'})",
-        f"AX runtime loaded: {'yes' if status['runtime_loaded'] else 'no'}",
-        f"Accessibility trusted: {'yes' if status['accessibility_trusted'] else 'no'}",
-        (
-            f"Target app: {status['app_name']}"
-            + (f" (bundle_id={status['bundle_id']})" if status.get("bundle_id") else "")
-        ),
-        f"Detected PIDs: {status['app_pids'] or 'none'}",
-        f"Visible windows: {status['window_count']}",
-        f"Status: {'READY' if status['ready'] else 'NOT READY'}",
-    ]
-    if status["macos"] and not status["accessibility_trusted"]:
-        lines.append(
-            "Hint: Grant Accessibility access to your terminal/Python binary in "
-            "System Settings -> Privacy & Security -> Accessibility."
-        )
-    return "\n".join(lines)
-
-
-def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> ApproverConfig:
-    cfg = file_cfg or {}
-
-    def _bool(cli_val: bool | None, key: str, default: bool) -> bool:
-        if cli_val is not None:
-            return bool(cli_val)
-        if key in cfg:
-            return bool(cfg[key])
-        return default
-
-    app_name, bundle_id = _resolve_target(args, cfg)
-    config = ApproverConfig(
-        app_name=app_name,
-        bundle_id=bundle_id,
-        dry_run=bool(args.dry_run or cfg.get("dry_run", False)),
-        restore_tab=_bool(getattr(args, "restore_tab", None), "restore_tab", False),
-        allow_delete_group=_bool(getattr(args, "allow_delete_group", None), "allow_delete_group", False),
-        require_local_context=bool(args.require_local_context or cfg.get("require_local_context", False)),
-        verify_dismissal=(
-            False
-            if args.no_verify
-            else _bool(getattr(args, "verify_dismissal", None), "verify_dismissal", True)
-        ),
-        switch_delay_seconds=_parse_float(cfg.get("switch_delay_seconds"), 0.8, minimum=0.0),
-        verify_delay_seconds=_parse_float(cfg.get("verify_delay_seconds"), 0.8, minimum=0.0),
-        timeout_ms=_parse_int(cfg.get("timeout_ms"), 20000, minimum=1),
-        max_elements=_parse_int(cfg.get("max_elements"), 2000, minimum=1),
-        max_sidebar_candidates=_parse_int(cfg.get("max_sidebar_candidates"), 3, minimum=0),
-        prefer_persistent_allow=_bool(getattr(args, "prefer_persistent_allow", None), "prefer_persistent_allow", False),
-        approve_all_buttons=_bool(getattr(args, "approve_all_buttons", None), "approve_all_buttons", False),
-        skip_questions=_bool(getattr(args, "skip_questions", None), "skip_questions", True),
-        auto_heal_irpc=_bool(getattr(args, "auto_heal_irpc", None), "auto_heal_irpc", True),
-        extra_always_allow=_str_tuple(cfg.get("extra_always_allow")),
-        extra_conversation_allow=_str_tuple(cfg.get("extra_conversation_allow")),
-        extra_allow=_str_tuple(cfg.get("extra_allow")),
-        extra_allow_once=_str_tuple(cfg.get("extra_allow_once")),
-        extra_deny=_str_tuple(cfg.get("extra_deny")),
-        ignore_labels=_str_tuple(cfg.get("ignore_labels")),
-    )
-    if args.prefer_conversation_allow is not None:
-        config = replace(config, prefer_conversation_allow=args.prefer_conversation_allow)
-    elif "prefer_conversation_allow" in cfg:
-        config = replace(config, prefer_conversation_allow=bool(cfg["prefer_conversation_allow"]))
-    return config
-
-
 def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -392,9 +205,7 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
     try:
         if args.command == "doctor":
             status = (
-                driver.status()
-                if driver
-                else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
+                driver.status() if driver else check_accessibility_status(app_name=target_app, bundle_id=target_bundle)
             )
             if target_app == APP_NAME and target_bundle in (None, BUNDLE_ID):
                 wedged, reg_fail, total_fail, _log_path, reason = GeminiAppHealthMonitor().inspect_log()
@@ -452,6 +263,7 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 and app_config.app_name == APP_NAME
                 and app_config.bundle_id in (None, BUNDLE_ID)
             ):
+
                 def _is_gemini_frontmost() -> bool:
                     listed = approver.backend.list_apps(APP_NAME, bundle_id=BUNDLE_ID)
                     apps = listed.get("apps") if isinstance(listed, dict) else None

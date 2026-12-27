@@ -1,0 +1,348 @@
+"""Offline unit tests for MacGeminiApprover, button matching, safety rules, and watch loop."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from gemini_auto_approver.approver import (
+    ApproverConfig,
+    MacGeminiApprover,
+)
+
+
+def _build_tree(
+    title: str = "Other",
+    *,
+    local: bool = True,
+    pending: bool = True,
+    local_phrase: str = "Allow Gemini to run Run Script on your machine?",
+    other_title: str = "Other",
+    delete_group: bool = False,
+) -> str:
+    tree = (
+        f'- [0] AXWindow "Gemini - {title}" [actions=[raise]]\n'
+        f"  - [10] AXButton (“{other_title}”，进行中) [id=sidebar.conversation.c_other actions=[press]]\n"
+        "  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n"
+    )
+    if pending and title == "Scheduled":
+        if delete_group:
+            tree += "  - [19] AXGroup (确认删除此任务吗？)\n"
+        tree += "  - AXGroup (要运行“Run Script”吗？)\n"
+        if local:
+            tree += f'    - AXStaticText = "{local_phrase}"\n'
+        tree += (
+            "    - [20] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n"
+            "    - [21] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]\n"
+        )
+    return tree
+
+
+class MockAXBackend:
+    """Stateful in-memory AXBackend for deterministic offline testing."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+        self.clicks: list[int] = []
+        self.snapshots = 0
+
+    def list_windows(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
+        if self.state.get("no_windows"):
+            return {"windows": []}
+        return {
+            "windows": [
+                {"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}},
+            ]
+        }
+
+    def list_apps(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
+        return {"apps": [{"pid": 1, "name": app_name, "bundle_id": bundle_id, "active": self.state["active"]}]}
+
+    def get_window_state(
+        self,
+        *,
+        pid: int,
+        window_id: int,
+        query: str,
+        max_elements: int,
+        timeout_ms: int,
+    ) -> dict[str, Any] | None:
+        self.snapshots += 1
+        tree = _build_tree(
+            self.state["title"],
+            local=self.state["local"],
+            pending=self.state["pending"],
+            local_phrase=self.state["local_phrase"],
+            other_title=self.state.get("other_title", "Other"),
+            delete_group=self.state.get("delete_group", False),
+        )
+        terms = [t for t in query.casefold().split("|") if t]
+        filtered = "\n".join(
+            line
+            for line in tree.splitlines()
+            if "AXStaticText" not in line or not terms or any(term in line.casefold() for term in terms)
+        )
+        return {
+            "snapshot_id": f"s{self.snapshots}",
+            "truncated": self.state["truncated"],
+            "tree_markdown": filtered,
+        }
+
+    def click(self, element_token: str) -> dict[str, Any] | None:
+        row = int(element_token.rsplit(":", 1)[-1])
+        self.clicks.append(row)
+        if row == 11:
+            self.state["title"] = "Scheduled"
+        elif row == 10:
+            self.state["title"] = self.state.get("other_title", "Other")
+        elif row == 21 and not self.state.get("ineffective_click"):
+            self.state["pending"] = False
+        return {"ok": True, "delivery_mode": "background"}
+
+
+def _make_state(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "title": "Other",
+        "other_title": "Other",
+        "local": True,
+        "pending": True,
+        "active": False,
+        "truncated": False,
+        "local_phrase": "Allow Gemini to run Run Script on your machine?",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_watch_loop_runs_bounded_iterations():
+    state = _make_state(title="Scheduled")
+    backend = MockAXBackend(state)
+    sleeps: list[float] = []
+    seen: list[int] = []
+    approver = MacGeminiApprover(
+        ApproverConfig(switch_delay_seconds=0, verify_delay_seconds=0),
+        backend=backend,
+        sleep_fn=sleeps.append,
+    )
+    total = approver.watch(
+        interval=1.5,
+        max_iterations=2,
+        on_scan=lambda res: seen.append(res.approved_count),
+    )
+    assert total == 1
+    assert seen == [1, 0]
+    assert sleeps == [1.5]
+
+
+def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
+    class QueryEnforcingBackend:
+        def __init__(self, *, active_chat: str, card_lines: list[str], ineffective: bool = False) -> None:
+            self.active_chat = active_chat
+            self.card_lines = card_lines
+            self.ineffective = ineffective
+            self.pending = True
+            self.clicks: list[int] = []
+            self.queries: list[str] = []
+            self.snapshots = 0
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, *, pid: int, window_id: int, query: str, max_elements: int, timeout_ms: int):
+            self.snapshots += 1
+            self.queries.append(query)
+            title = "Other" if self.active_chat == "c_other" else "Scheduled"
+            lines = [
+                f'- [0] AXWindow "Gemini - {title}" [actions=[raise]]',
+                "  - [10] AXButton (“Other”，进行中) [id=sidebar.conversation.c_other actions=[press]]",
+                "  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]",
+            ]
+            if self.pending and self.active_chat == "c_scheduled":
+                lines.extend(self.card_lines)
+            terms = [t.strip().casefold() for t in query.split("|") if t.strip()]
+
+            def _matches(line: str) -> bool:
+                if "AXGroup" in line or not terms:
+                    return True
+                low = line.casefold()
+                return any(term in low for term in terms)
+
+            filtered = "\n".join(line for line in lines if _matches(line))
+            return {"snapshot_id": f"s{self.snapshots}", "truncated": False, "tree_markdown": filtered}
+
+        def click(self, element_token: str):
+            row = int(element_token.rsplit(":", 1)[1])
+            self.clicks.append(row)
+            if row == 11:
+                self.active_chat = "c_scheduled"
+            elif row == 21 and not self.ineffective:
+                self.pending = False
+            return {"ok": True}
+
+    # 1. Sidebar switch with require_local=False and approve_all_buttons=True on Japanese card:
+    #    Previously chat_id != None forced LOCAL_CARD_QUERY during verify, dropping Japanese buttons.
+    jp_card = [
+        "  - AXGroup (確認)",
+        "    - [20] AXButton (キャンセル) [actions=[press]]",
+        "    - [21] AXButton (常に許可) [actions=[press]]",
+    ]
+    jp_backend = QueryEnforcingBackend(active_chat="c_other", card_lines=jp_card, ineffective=True)
+    jp_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=False,
+            approve_all_buttons=True,
+            prefer_persistent_allow=True,
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=jp_backend,
+        sleep_fn=lambda _s: None,
+    )
+    jp_res = jp_approver.scan_and_approve_once()
+    assert jp_backend.clicks == [11, 21]
+    assert jp_res.matched_count == 1
+    # Because verify query kept ALL_BUTTONS_QUERY (AXButton), ineffective click is properly detected!
+    assert jp_res.actions[0].verified_dismissed is False
+    assert all("AXButton" in q and "sidebar.conversation." in q for q in jp_backend.queries)
+    assert all("on your" not in q for q in jp_backend.queries)
+
+    # 2. Local mode + approve_all_buttons=True must include both AXButton AND local static text phrases.
+    local_jp_card = [
+        "  - AXGroup (Run Script?)",
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"',
+        "    - [20] AXButton (キャンセル) [actions=[press]]",
+        "    - [21] AXButton (常に許可) [actions=[press]]",
+    ]
+    local_backend = QueryEnforcingBackend(active_chat="c_scheduled", card_lines=local_jp_card)
+    local_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=True,
+            approve_all_buttons=True,
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=local_backend,
+        sleep_fn=lambda _s: None,
+    )
+    local_res = local_approver.scan_and_approve_once()
+    assert local_res.approved_count == 1
+    assert local_res.actions[0].verified_dismissed is True
+    assert all("AXButton" in q and "on your" in q for q in local_backend.queries)
+
+    # 3. Configured extra_* labels are appended to queries even when approve_all/prefer_persistent are False.
+    extra_card = [
+        "  - AXGroup (Run Script?)",
+        '    - AXStaticText = "Allow Gemini to run Run Script on your machine?"',
+        "    - [20] AXButton (NoWay) [actions=[press]]",
+        "    - [21] AXButton (GoNow) [actions=[press]]",
+    ]
+    extra_backend = QueryEnforcingBackend(active_chat="c_scheduled", card_lines=extra_card, ineffective=True)
+    extra_approver = MacGeminiApprover(
+        ApproverConfig(
+            require_local_context=True,
+            extra_deny=("NoWay",),
+            extra_allow=("GoNow",),
+            switch_delay_seconds=0,
+            verify_delay_seconds=0,
+        ),
+        backend=extra_backend,
+        sleep_fn=lambda _s: None,
+    )
+    extra_res = extra_approver.scan_and_approve_once()
+    assert extra_backend.clicks == [21]
+    assert extra_res.actions[0].verified_dismissed is False
+    assert all("GoNow" in q and "NoWay" in q for q in extra_backend.queries)
+
+
+def test_state_atomic_write_permissions_symlink_recovery_and_bounded_dedup(tmp_path):
+    import os
+    import stat
+
+    from gemini_auto_approver.approver_state import (
+        ApprovalDedupCache,
+        SymlinkSecurityError,
+        load_json_safe,
+        save_json_atomic,
+    )
+
+    state_file = tmp_path / "nested" / "state.json"
+    payload = {"history": [f"item-{i}" for i in range(20)], "meta": {f"k{i}": i for i in range(20)}}
+    save_json_atomic(state_file, payload, max_entries=5)
+
+    parent_mode = stat.S_IMODE(os.stat(state_file.parent).st_mode)
+    file_mode = stat.S_IMODE(os.stat(state_file).st_mode)
+    assert parent_mode == 0o700
+    assert file_mode == 0o600
+
+    loaded = load_json_safe(state_file)
+    assert len(loaded["history"]) == 5
+    assert len(loaded["meta"]) == 5
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    assert load_json_safe(corrupt, default={"ok": True}) == {"ok": True}
+
+    link = tmp_path / "link.json"
+    link.symlink_to(state_file)
+    assert load_json_safe(link, default={"safe": True}) == {"safe": True}
+    with pytest.raises(SymlinkSecurityError):
+        save_json_atomic(link, {"x": 1})
+
+    cache = ApprovalDedupCache(max_entries=3)
+    cache.record("a", now=10.0)
+    cache.record("b", now=11.0)
+    cache.record("c", now=12.0)
+    cache.record("d", now=13.0)
+    assert len(cache) == 3
+    assert cache.seen_recently("a", ttl_seconds=60.0, now=14.0) is False
+    assert cache.seen_recently("d", ttl_seconds=60.0, now=14.0) is True
+    assert cache.seen_recently("d", ttl_seconds=1.0, now=20.0) is False
+
+
+def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
+    class _StallingBackend:
+        def __init__(self, *, mode: str) -> None:
+            self.mode = mode
+            self.calls = 0
+
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            self.calls += 1
+            if self.mode == "ax_unavailable" and self.calls <= 8:
+                return None
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, **kwargs):
+            return {
+                "snapshot_id": f"s{self.calls}",
+                "truncated": self.mode == "truncated" and self.calls <= 8,
+                "tree_markdown": '- [0] AXWindow "Gemini - Chat"\n',
+            }
+
+        def click(self, element_token: str):
+            return {"ok": True}
+
+    sleeps_trunc: list[float] = []
+    approver_trunc = MacGeminiApprover(
+        ApproverConfig(verify_dismissal=False),
+        backend=_StallingBackend(mode="truncated"),
+        sleep_fn=sleeps_trunc.append,
+    )
+    approver_trunc.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
+    # 8 truncated stalls -> 2, 4, 8, 16, 32, 64, 90, 90; 9th clean scan resets to 1.0; 10th exits
+    assert sleeps_trunc == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
+
+    sleeps_unavail: list[float] = []
+    approver_unavail = MacGeminiApprover(
+        ApproverConfig(verify_dismissal=False),
+        backend=_StallingBackend(mode="ax_unavailable"),
+        sleep_fn=sleeps_unavail.append,
+    )
+    approver_unavail.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
+    assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]

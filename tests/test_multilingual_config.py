@@ -212,9 +212,10 @@ def test_repeated_named_group_chunks_still_match_multi_button_card():
     - [2] AXButton (允许一次) [actions=press]
   - AXGroup (工具授权)
     - [3] AXButton (在此对话中允许) [actions=press]"""
-    assert find_approval_button(
-        split_tree, "s12", prefer_persistent_allow=True, approve_all_buttons=True
-    ) == ("s12:3", "在此对话中允许")
+    assert find_approval_button(split_tree, "s12", prefer_persistent_allow=True, approve_all_buttons=True) == (
+        "s12:3",
+        "在此对话中允许",
+    )
 
 
 def test_auto_backend_prefers_native_when_trusted(monkeypatch, tmp_path, capsys):
@@ -271,7 +272,7 @@ def test_parse_ax_buttons_handles_empty_and_disabled_case_insensitive():
     from gemini_auto_approver.approver import parse_ax_buttons
 
     assert parse_ax_buttons("") == []
-    tree = '''- [0] AXWindow "Gemini - Chat"
+    tree = """- [0] AXWindow "Gemini - Chat"
   - [1] AXButton (Cancel) [actions=[press]]
-  - [2] AXButton (Allow) [actions=[press] DISABLED=TRUE]'''
+  - [2] AXButton (Allow) [actions=[press] DISABLED=TRUE]"""
     assert parse_ax_buttons(tree) == [(1, "cancel")]

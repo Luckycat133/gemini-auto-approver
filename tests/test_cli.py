@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from test_approver import MockAXBackend, _make_state
+from test_approver_matching import MockAXBackend, _make_state
 
 from gemini_auto_approver import cli
 

@@ -361,4 +361,3 @@ def test_cua_driver_bounded_stdout_kills_on_overflow(monkeypatch):
     client = CuaDriverBackend()
     assert client._read_bounded_stdout(_Proc(), timeout=1.0) is None
     assert killed == [True]
-

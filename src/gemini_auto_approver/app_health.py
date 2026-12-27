@@ -99,9 +99,7 @@ def default_network_online(host: str = "gemini.google.com", port: int = 443, tim
         return False
 
 
-def _default_is_process_running(
-    process_name: str = "Gemini", *, on_error_return: bool = False
-) -> bool:
+def _default_is_process_running(process_name: str = "Gemini", *, on_error_return: bool = False) -> bool:
     try:
         proc = subprocess.run(
             ["pgrep", "-x", process_name],

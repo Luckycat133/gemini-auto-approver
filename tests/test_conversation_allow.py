@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from test_approver import MockAXBackend, _make_state
+from test_approver_matching import MockAXBackend, _make_state
 
 from gemini_auto_approver import (
     ApproverConfig,
@@ -126,8 +126,8 @@ def test_legacy_two_button_pair_stays_single_action(label):
 
 
 def test_positional_fallback_rejects_destructive_label():
-    tree = '''- [0] AXWindow "Gemini - Danger"
+    tree = """- [0] AXWindow "Gemini - Danger"
   - [10] AXGroup (Confirm)
     - [20] AXButton (Cancel) [actions=[press]]
-    - [21] AXButton (Delete all files) [actions=[press]]'''
+    - [21] AXButton (Delete all files) [actions=[press]]"""
     assert find_approval_button(tree, "s", approve_all_buttons=True) is None
