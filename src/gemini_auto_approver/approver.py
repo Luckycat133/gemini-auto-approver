@@ -7,9 +7,17 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any
 
-from .approver_state import ApprovalAction, ApproverConfig, ScanResult, StallBackoffTracker
+from .approver_sidebar import (
+    ApprovalAction,
+    AXBackend,
+    NativeAXBackend,
+    restore_sidebar_tab,
+    select_sidebar_candidates,
+    settle_sidebar_candidate,
+)
+from .approver_state import ApproverConfig, ScanResult, StallBackoffTracker
 from .card_matcher import (
     AFFIRM_PRIORITY,
     ALL_BUTTONS_QUERY,
@@ -48,7 +56,6 @@ from .card_matcher import (
     prefer_conversation_allow_enabled,
     sidebar_title_matches,
 )
-from .macos_ax import run_native_ax_tool
 
 logger = logging.getLogger(__name__)
 
@@ -94,65 +101,6 @@ __all__ = [
     "prefer_conversation_allow_enabled",
     "sidebar_title_matches",
 ]
-
-
-class AXBackend(Protocol):
-    """Minimal Accessibility backend interface used by MacGeminiApprover."""
-
-    def list_windows(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None: ...
-
-    def list_apps(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None: ...
-
-    def get_window_state(
-        self,
-        *,
-        pid: int,
-        window_id: int,
-        query: str,
-        max_elements: int,
-        timeout_ms: int,
-    ) -> dict[str, Any] | None: ...
-
-    def click(self, element_token: str) -> dict[str, Any] | None: ...
-
-
-class NativeAXBackend:
-    """Default AXBackend backed by native macOS ctypes AXUIElement calls."""
-
-    def list_windows(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
-        payload: dict[str, Any] = {"app": app_name}
-        if bundle_id:
-            payload["bundle_id"] = bundle_id
-        return run_native_ax_tool("list_windows", payload)
-
-    def list_apps(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
-        payload: dict[str, Any] = {"app": app_name}
-        if bundle_id:
-            payload["bundle_id"] = bundle_id
-        return run_native_ax_tool("list_apps", payload)
-
-    def get_window_state(
-        self,
-        *,
-        pid: int,
-        window_id: int,
-        query: str,
-        max_elements: int,
-        timeout_ms: int,
-    ) -> dict[str, Any] | None:
-        return run_native_ax_tool(
-            "get_window_state",
-            {
-                "pid": pid,
-                "window_id": window_id,
-                "query": query,
-                "max_elements": max_elements,
-                "timeout_ms": timeout_ms,
-            },
-        )
-
-    def click(self, element_token: str) -> dict[str, Any] | None:
-        return run_native_ax_tool("click", {"element_token": element_token})
 
 
 class MacGeminiApprover:
@@ -228,9 +176,7 @@ class MacGeminiApprover:
             *self.config.extra_allow_once,
             *self.config.extra_deny,
         )
-        extra_terms = list(
-            dict.fromkeys(cleaned for raw in extras if (cleaned := raw.replace("|", " ").strip()))
-        )
+        extra_terms = list(dict.fromkeys(cleaned for raw in extras if (cleaned := raw.replace("|", " ").strip())))
         return f"{base}|{'|'.join(extra_terms)}" if extra_terms else base
 
     def _use_local_mode(self, target_chat_id: str | None) -> bool:
@@ -391,16 +337,7 @@ class MacGeminiApprover:
         return action
 
     def _restore_sidebar_tab(self, pid: int, wid: int, orig_title: str) -> None:
-        if not self.config.restore_tab or self._is_frontmost(pid):
-            return
-        res_snap, res_tree, _truncated = self._query_window(pid, wid, orig_title)
-        if not res_snap or not res_tree:
-            return
-        orig_rows = [
-            row for row, _cid, lbl in parse_sidebar_conversations(res_tree) if sidebar_title_matches(lbl, orig_title)
-        ]
-        if len(orig_rows) == 1:
-            self.backend.click(f"{res_snap}:{orig_rows[0]}")
+        restore_sidebar_tab(self, pid, wid, orig_title)
 
     def scan_and_approve_once(
         self,
@@ -477,17 +414,12 @@ class MacGeminiApprover:
                             return result
                         continue
 
-                    candidates = [
-                        (row, cid)
-                        for row, cid, lbl in sidebar_rows
-                        if (
-                            (cid == target_chat_id)
-                            if target_chat_id is not None
-                            else bool(NEEDS_ATTENTION_RE.search(lbl))
-                        )
-                        and not (orig_title and sidebar_title_matches(lbl, orig_title))
-                    ][: self.config.max_sidebar_candidates]
-
+                    candidates = select_sidebar_candidates(
+                        sidebar_rows,
+                        target_chat_id=target_chat_id,
+                        orig_title=orig_title,
+                        max_candidates=self.config.max_sidebar_candidates,
+                    )
                     if not candidates:
                         continue
                     if effective_dry_run:
@@ -520,50 +452,19 @@ class MacGeminiApprover:
                         if self.config.switch_delay_seconds > 0:
                             self._sleep(self.config.switch_delay_seconds)
 
-                        max_settle_attempts = 4 if self.config.switch_delay_seconds > 0 else 1
-                        settle_retry_delay = min(0.6, max(0.2, self.config.switch_delay_seconds))
-                        sub_snap: str | None = None
-                        sub_tree: str | None = None
-                        sub_title: str | None = None
-                        found_sub: tuple[str, str] | None = None
-                        saw_title_flip = False
-                        any_window_state = False
-                        aborted_frontmost = False
-
-                        for attempt in range(max_settle_attempts):
-                            if attempt > 0:
-                                if self._is_frontmost(pid):
-                                    result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
-                                    aborted_frontmost = True
-                                    break
-                                self._sleep(settle_retry_delay)
-                            sub_snap, sub_tree, sub_truncated = self._query_window(pid, wid, query)
-                            if sub_snap is None or sub_tree is None:
-                                continue
-                            any_window_state = True
-                            sub_title = extract_window_conversation_title(sub_tree)
-                            attempt_skips: list[str] = []
-                            found_sub = self._match_button(
-                                sub_tree,
-                                sub_snap,
-                                target_chat_id=cid if use_local else target_chat_id,
-                                truncated=sub_truncated,
-                                skipped_reasons=attempt_skips,
+                        sub_snap, sub_tree, sub_title, found_sub, any_window_state, aborted_frontmost = (
+                            settle_sidebar_candidate(
+                                self,
+                                pid=pid,
+                                wid=wid,
+                                cid=cid,
+                                query=query,
+                                target_chat_id=target_chat_id,
+                                use_local=use_local,
+                                prev_title=prev_title,
+                                skipped_reasons=result.skipped_reasons,
                             )
-                            if found_sub is not None:
-                                break
-                            title_changed = bool(sub_title and prev_title is not None and sub_title != prev_title)
-                            # If Gemini.app is busy rendering a long chat, wait for the window title
-                            # to flip plus one extra tick so SwiftUI finishes mounting the card.
-                            if attempt + 1 < max_settle_attempts:
-                                if not title_changed:
-                                    continue
-                                if not saw_title_flip:
-                                    saw_title_flip = True
-                                    continue
-                            result.skipped_reasons.extend(attempt_skips)
-                            break
-
+                        )
                         if aborted_frontmost:
                             break
                         if sub_title is not None:

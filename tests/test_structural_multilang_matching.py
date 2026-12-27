@@ -18,7 +18,7 @@ from gemini_auto_approver.macos_ax import NativeAXRuntime
 def test_shortcut_suffixed_labels_normalized_and_matched():
     tree_zh = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (要授予对“train_a_model, gemini-web-mcp, gemini-web-gateway”的访问权限吗？)\n'
+        "- AXGroup (要授予对“train_a_model, gemini-web-mcp, gemini-web-gateway”的访问权限吗？)\n"
         '  - [1] AXButton "取消 Esc" [actions=press]\n'
         '  - [2] AXButton "允许 ⌘↩" [actions=press]\n'
     )
@@ -29,7 +29,7 @@ def test_shortcut_suffixed_labels_normalized_and_matched():
 
     tree_en = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (Allow Gemini to access folder on your machine?)\n'
+        "- AXGroup (Allow Gemini to access folder on your machine?)\n"
         '  - [1] AXButton "Cancel Esc" [actions=press]\n'
         '  - [2] AXButton "Allow ⌘↩" [actions=press]\n'
     )
@@ -49,7 +49,7 @@ def test_unlisted_language_structural_shortcut_matching():
     for _lang, deny_raw, allow_raw, expected_label in cases:
         tree = (
             '- [0] AXWindow "Gemini - Test"\n'
-            '- AXGroup (Allow access to folder on your machine?)\n'
+            "- AXGroup (Allow access to folder on your machine?)\n"
             f'  - [1] AXButton "{deny_raw}" [actions=press]\n'
             f'  - [2] AXButton "{allow_raw}" [actions=press]\n'
         )
@@ -63,7 +63,7 @@ def test_safety_invariants_preserved():
     # 1. Destructive command context is never approved
     destructive_tree = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (Run rm -rf /tmp/demo on your machine?)\n'
+        "- AXGroup (Run rm -rf /tmp/demo on your machine?)\n"
         '  - [1] AXButton "Cancel Esc" [actions=press]\n'
         '  - [2] AXButton "Allow ⌘↩" [actions=press]\n'
     )
@@ -73,8 +73,8 @@ def test_safety_invariants_preserved():
     # 2. Question / clarification cards with AXRadioButton or AXTextField are skipped
     radio_tree = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (Choose an option on your machine)\n'
-        '  - [1] AXRadioButton (Option A)\n'
+        "- AXGroup (Choose an option on your machine)\n"
+        "  - [1] AXRadioButton (Option A)\n"
         '  - [2] AXButton "Cancel Esc" [actions=press]\n'
         '  - [3] AXButton "Allow ⌘↩" [actions=press]\n'
     )
@@ -82,8 +82,8 @@ def test_safety_invariants_preserved():
 
     field_tree = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (Enter details on your machine)\n'
-        '  - [1] AXTextField (Input)\n'
+        "- AXGroup (Enter details on your machine)\n"
+        "  - [1] AXTextField (Input)\n"
         '  - [2] AXButton "Cancel Esc" [actions=press]\n'
         '  - [3] AXButton "Allow ⌘↩" [actions=press]\n'
     )
@@ -92,7 +92,7 @@ def test_safety_invariants_preserved():
     # 3. extra_deny blocks matching label
     allow_tree = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '- AXGroup (Allow access to folder on your machine?)\n'
+        "- AXGroup (Allow access to folder on your machine?)\n"
         '  - [1] AXButton "Cancel" [actions=press]\n'
         '  - [2] AXButton "Allow" [actions=press]\n'
     )

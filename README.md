@@ -36,6 +36,13 @@ uv venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
+## Architecture
+
+- Core loop & state: `approver.py`, `approver_sidebar.py`, `approver_state.py`
+- Card matching & guards: `card_guards.py`, `card_patterns.py`, `card_matcher.py`
+- Accessibility & drivers: `ax_ffi.py`, `ax_traversal.py`, `macos_ax.py`, `cua_driver.py`
+- CLI & health: `cli.py`, `cli_config.py`, `cli_format.py`, `app_health.py`
+
 ## CLI Usage
 
 Check macOS and Accessibility readiness:

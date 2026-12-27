@@ -331,9 +331,7 @@ def test_list_apps_preserves_none_when_frontmost_unreadable(monkeypatch):
     monkeypatch.setattr(runtime, "_find_app_pids", lambda _app, bundle_id=None: [42])
     runtime._ax_bool = lambda _elem, _attr: None
     result = runtime.list_apps("Gemini", bundle_id="com.google.GeminiMacOS")
-    assert result == {
-        "apps": [{"pid": 42, "name": "Gemini", "bundle_id": "com.google.GeminiMacOS", "active": None}]
-    }
+    assert result == {"apps": [{"pid": 42, "name": "Gemini", "bundle_id": "com.google.GeminiMacOS", "active": None}]}
 
 
 def test_native_ax_sanitizes_line_breaks_and_emits_traditional_chinese_delete_group():
@@ -436,4 +434,3 @@ def test_get_window_state_enforces_max_ax_depth_and_cycle_guard():
     assert result["truncated"] is True
     assert f"d{macos_ax._MAX_AX_DEPTH + 5}" not in result["tree_markdown"]
     assert released
-

@@ -21,9 +21,7 @@ def test_cloud_mcp_cards_are_not_misclassified_as_local_machine_cards() -> None:
         '    - [22] AXButton "不允许" [actions=press]\n'
     )
     assert (
-        find_local_approval_button(
-            cloud_tree, "s_cloud", prefer_persistent_allow=True, approve_all_buttons=True
-        )
+        find_local_approval_button(cloud_tree, "s_cloud", prefer_persistent_allow=True, approve_all_buttons=True)
         is None
     )
 
@@ -38,9 +36,10 @@ def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_ta
         '    - [21] AXButton "允许一次" [actions=press]\n'
         '    - [22] AXButton "不允许" [actions=press]\n'
     )
-    assert find_local_approval_button(
-        blender_tree, "s1", prefer_persistent_allow=True, approve_all_buttons=True
-    ) == ("s1:20", "始终允许")
+    assert find_local_approval_button(blender_tree, "s1", prefer_persistent_allow=True, approve_all_buttons=True) == (
+        "s1:20",
+        "始终允许",
+    )
 
     folder_tree = (
         '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
@@ -49,9 +48,10 @@ def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_ta
         '    - [30] AXButton "允许" [actions=press]\n'
         '    - [31] AXButton "跳过" [actions=press]\n'
     )
-    assert find_local_approval_button(
-        folder_tree, "s2", prefer_persistent_allow=True, approve_all_buttons=True
-    ) == ("s2:30", "允许")
+    assert find_local_approval_button(folder_tree, "s2", prefer_persistent_allow=True, approve_all_buttons=True) == (
+        "s2:30",
+        "允许",
+    )
 
     sandbox_cmd_tree = (
         '- [0] AXWindow "Gemini - 洪荒项目策划案评估"\n'
@@ -72,6 +72,7 @@ def test_local_app_folder_sandbox_and_flat_tail_cards_match_while_destructive_ta
         '  - [40] AXButton "Allow" [actions=press]\n'
         '  - [41] AXButton "Cancel" [actions=press]\n'
     )
-    assert find_local_approval_button(
-        destructive_flat_tree, "s4", prefer_persistent_allow=True, approve_all_buttons=True
-    ) is None
+    assert (
+        find_local_approval_button(destructive_flat_tree, "s4", prefer_persistent_allow=True, approve_all_buttons=True)
+        is None
+    )
