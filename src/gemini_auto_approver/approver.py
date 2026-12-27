@@ -6,6 +6,7 @@ import logging
 import math
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -55,6 +56,7 @@ from .card_matcher import (
     QUESTION_WIDGET_RE,
     SKIP_LABELS,
     current_conversation_id,
+    extract_selected_model,
     extract_window_conversation_title,
     find_approval_button,
     find_local_approval_button,
@@ -124,6 +126,66 @@ class MacGeminiApprover:
         self.backend: AXBackend = backend or NativeAXBackend()
         self._sleep = sleep_fn
         self._lock = threading.Lock()
+        self._high_tier_models: OrderedDict[str, str] = OrderedDict()
+        self._max_tracked_conversations: int = 256
+
+    def _conversation_keys(self, chat_id: str | None, window_title: str | None) -> list[str]:
+        keys: list[str] = []
+        if chat_id:
+            keys.append(f"chat:{chat_id}")
+        if window_title:
+            normalized = " ".join(window_title.strip().casefold().split())
+            if normalized:
+                title_key = f"title:{normalized}"
+                if title_key not in keys:
+                    keys.append(title_key)
+        return keys
+
+    def _record_high_tier_model(self, keys: list[str], model: str) -> None:
+        for key in keys:
+            self._high_tier_models[key] = model
+            self._high_tier_models.move_to_end(key)
+        while len(self._high_tier_models) > self._max_tracked_conversations:
+            self._high_tier_models.popitem(last=False)
+
+    def _previous_high_tier_model(self, keys: list[str]) -> str | None:
+        for key in keys:
+            prev = self._high_tier_models.get(key)
+            if prev in {"neon", "carbon"}:
+                return prev
+        return None
+
+    def _check_model_downgrade(
+        self,
+        tree: str,
+        *,
+        chat_id: str | None,
+        window_title: str | None,
+        skipped_reasons: list[str],
+        has_approval_card: bool = True,
+    ) -> bool:
+        """Return True if approval must be refused due to a Neon/Carbon -> Helium downgrade."""
+        selected_model = extract_selected_model(tree)
+        if selected_model is None:
+            return False
+        keys = self._conversation_keys(chat_id, window_title)
+        if not keys:
+            return False
+        if selected_model in {"neon", "carbon"}:
+            self._record_high_tier_model(keys, selected_model)
+            return False
+        if selected_model == "helium" and getattr(self.config, "guard_model_downgrade", True):
+            prev_model = self._previous_high_tier_model(keys)
+            if prev_model in {"neon", "carbon"}:
+                if has_approval_card:
+                    skipped_reasons.append("model_downgraded_to_helium")
+                    logger.warning(
+                        "Refusing auto-approval: conversation model unexpectedly downgraded from %s to helium (chat=%s)",
+                        prev_model,
+                        keys[0],
+                    )
+                return True
+        return False
 
     def _is_frontmost(self, pid: int) -> bool:
         """Return True when target app is frontmost or status cannot be determined."""
@@ -235,6 +297,11 @@ class MacGeminiApprover:
                         continue
                     orig_title = extract_window_conversation_title(tree)
                     sidebar_rows = parse_sidebar_conversations(tree)
+                    active_chat_id = target_chat_id or current_conversation_id(tree)
+                    selected_model = extract_selected_model(tree)
+                    active_keys = self._conversation_keys(active_chat_id, orig_title)
+                    if selected_model in {"neon", "carbon"} and active_keys:
+                        self._record_high_tier_model(active_keys, selected_model)
 
                     found: tuple[str, str] | None = None
                     if truncated:
@@ -247,6 +314,17 @@ class MacGeminiApprover:
                             truncated=truncated,
                             skipped_reasons=result.skipped_reasons,
                         )
+                    if found is not None:
+                        if self._check_model_downgrade(
+                            tree,
+                            chat_id=active_chat_id,
+                            window_title=orig_title,
+                            skipped_reasons=result.skipped_reasons,
+                            has_approval_card=True,
+                        ):
+                            if target_chat_id is not None:
+                                return result
+                            found = None
                     if found is not None:
                         action = self._execute_approval(
                             pid=pid,
@@ -327,6 +405,16 @@ class MacGeminiApprover:
                         if self._is_frontmost(pid):
                             result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")
                             break
+                        if self._check_model_downgrade(
+                            sub_tree,
+                            chat_id=cid,
+                            window_title=sub_title,
+                            skipped_reasons=result.skipped_reasons,
+                            has_approval_card=True,
+                        ):
+                            if target_chat_id is not None:
+                                return result
+                            continue
                         action = self._execute_approval(
                             pid=pid,
                             wid=wid,

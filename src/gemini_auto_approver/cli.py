@@ -128,6 +128,12 @@ def _add_common_scan_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Skip post-click dismissal verification re-read.",
     )
+    parser.add_argument(
+        "--guard-model-downgrade",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Refuse auto-approval if a conversation downgrades from Neon/Carbon to Helium (default: true).",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

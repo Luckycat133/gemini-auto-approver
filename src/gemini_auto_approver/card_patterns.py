@@ -464,3 +464,52 @@ def current_conversation_id(tree_markdown: str) -> str | None:
     if len(matches) != 1 or sum(cid == matches[0] for _, cid, _ in rows) != 1:
         return None
     return matches[0]
+
+
+_MODEL_TIER_MAP: dict[str, str] = {
+    "neon": "neon",
+    "carbon": "carbon",
+    "helium": "helium",
+    "auto": "auto",
+    "自动": "auto",
+    "自動": "auto",
+    "氦": "helium",
+}
+
+_MODEL_SELECTOR_LINE_RE = re.compile(r"\btab_stop_model_selector\b", re.IGNORECASE)
+_CUSTOM_ACTIONS_RE = re.compile(r'\bcustom_actions=\[([^\]]+)\]', re.IGNORECASE)
+_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+\(([^)]+)\)')
+
+
+def _normalize_model_tier(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = unicodedata.normalize("NFKC", raw).strip().casefold()
+    if cleaned in _MODEL_TIER_MAP:
+        return _MODEL_TIER_MAP[cleaned]
+    for token in re.split(r"[\s,，/]+", cleaned):
+        if token in _MODEL_TIER_MAP:
+            return _MODEL_TIER_MAP[token]
+    return None
+
+
+def extract_selected_model(tree_markdown: str) -> str | None:
+    """Parse normalized selected model tier ('neon', 'carbon', 'helium', 'auto') from AX tree."""
+    if not tree_markdown:
+        return None
+    for line in tree_markdown.splitlines():
+        if not _MODEL_SELECTOR_LINE_RE.search(line):
+            continue
+        custom_match = _CUSTOM_ACTIONS_RE.search(line)
+        if custom_match:
+            for item in re.findall(r'"([^"]+)"|\x27([^\x27]+)\x27', custom_match.group(1)):
+                tier = _normalize_model_tier(item[0] or item[1])
+                if tier is not None:
+                    return tier
+        label_match = _PARENS_LABEL_RE.search(line)
+        if label_match:
+            prefix = re.split(r"[，,]", label_match.group(1), maxsplit=1)[0]
+            tier = _normalize_model_tier(prefix)
+            if tier is not None:
+                return tier
+    return None

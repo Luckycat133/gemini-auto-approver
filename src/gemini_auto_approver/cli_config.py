@@ -163,6 +163,7 @@ def _config_from_args(args: argparse.Namespace, file_cfg: dict[str, Any] | None 
         approve_all_buttons=_bool(getattr(args, "approve_all_buttons", None), "approve_all_buttons", False),
         skip_questions=_bool(getattr(args, "skip_questions", None), "skip_questions", True),
         auto_heal_irpc=_bool(getattr(args, "auto_heal_irpc", None), "auto_heal_irpc", True),
+        guard_model_downgrade=_bool(getattr(args, "guard_model_downgrade", None), "guard_model_downgrade", True),
         extra_always_allow=_str_tuple(cfg.get("extra_always_allow")),
         extra_conversation_allow=_str_tuple(cfg.get("extra_conversation_allow")),
         extra_allow=_str_tuple(cfg.get("extra_allow")),
