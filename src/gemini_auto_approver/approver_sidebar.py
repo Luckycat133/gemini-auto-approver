@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from .approver_state import ApprovalAction
+from .macos_ax import run_native_ax_tool
 from .card_matcher import (
     NEEDS_ATTENTION_RE,
     extract_window_conversation_title,
@@ -40,7 +41,7 @@ class NativeAXBackend:
     def _runner(self) -> Callable[[str, dict[str, Any]], dict[str, Any] | None]:
         from . import approver as approver_mod
 
-        return approver_mod.run_native_ax_tool
+        return getattr(approver_mod, "run_native_ax_tool", run_native_ax_tool)
 
     def list_windows(self, app_name: str, bundle_id: str | None = None) -> dict[str, Any] | None:
         payload: dict[str, Any] = {"app": app_name}

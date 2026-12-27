@@ -28,6 +28,7 @@ from .approver_sidebar import (
     settle_sidebar_candidate,
 )
 from .approver_state import ApproverConfig, ScanResult, StallBackoffTracker
+from .macos_ax import run_native_ax_tool
 from .card_matcher import (
     AFFIRM_PRIORITY,
     ALL_BUTTONS_QUERY,
@@ -108,6 +109,7 @@ __all__ = [
     "parse_ax_buttons",
     "parse_sidebar_conversations",
     "prefer_conversation_allow_enabled",
+    "run_native_ax_tool",
     "sidebar_title_matches",
 ]
 
