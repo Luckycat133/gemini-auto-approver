@@ -28,7 +28,6 @@ from .approver_sidebar import (
     settle_sidebar_candidate,
 )
 from .approver_state import ApproverConfig, ScanResult, StallBackoffTracker
-from .macos_ax import run_native_ax_tool
 from .card_matcher import (
     AFFIRM_PRIORITY,
     ALL_BUTTONS_QUERY,
@@ -66,6 +65,7 @@ from .card_matcher import (
     prefer_conversation_allow_enabled,
     sidebar_title_matches,
 )
+from .macos_ax import run_native_ax_tool
 
 logger = logging.getLogger(__name__)
 
@@ -131,14 +131,51 @@ class MacGeminiApprover:
         self._high_tier_models: OrderedDict[str, str] = OrderedDict()
         self._max_tracked_conversations: int = 256
 
+    _GENERIC_WINDOW_TITLES = frozenset(
+        {
+            "new chat",
+            "gemini",
+            "google gemini",
+            "untitled",
+            "chat",
+        }
+    )
+
     def _conversation_keys(self, chat_id: str | None, window_title: str | None) -> list[str]:
         keys: list[str] = []
         if chat_id:
             keys.append(f"chat:{chat_id}")
         if window_title:
             normalized = " ".join(window_title.strip().casefold().split())
-            if normalized:
-                title_key = f"title:{normalized}"
+            stripped = normalized
+            changed = True
+            while changed:
+                changed = False
+                for prefix in (
+                    "google gemini - ",
+                    "google gemini: ",
+                    "gemini - ",
+                    "gemini: ",
+                    "new chat - ",
+                    "new chat: ",
+                ):
+                    if stripped.startswith(prefix):
+                        stripped = stripped[len(prefix) :].strip()
+                        changed = True
+                        break
+                if not changed:
+                    for suffix in (" - google gemini", " - gemini"):
+                        if stripped.endswith(suffix):
+                            stripped = stripped[: -len(suffix)].strip()
+                            changed = True
+                            break
+            if (
+                normalized
+                and stripped
+                and normalized not in self._GENERIC_WINDOW_TITLES
+                and stripped not in self._GENERIC_WINDOW_TITLES
+            ):
+                title_key = f"title:{stripped}"
                 if title_key not in keys:
                     keys.append(title_key)
         return keys
@@ -182,7 +219,8 @@ class MacGeminiApprover:
                 if has_approval_card:
                     skipped_reasons.append("model_downgraded_to_helium")
                     logger.warning(
-                        "Refusing auto-approval: conversation model unexpectedly downgraded from %s to helium (chat=%s)",
+                        "Refusing auto-approval: conversation model unexpectedly "
+                        "downgraded from %s to helium (chat=%s)",
                         prev_model,
                         keys[0],
                     )
