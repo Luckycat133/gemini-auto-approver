@@ -68,7 +68,8 @@ def _tree(title: str, model_line: str | None, with_card: bool = True) -> str:
 def test_extract_selected_model_zh_en_and_custom_actions() -> None:
     assert (
         extract_selected_model(
-            'AXButton (Neon，选择模型) [id=tab_stop_model_selector help="下一个模型 (⇧⌘])" actions=[press] custom_actions=["Neon"]}'
+            'AXButton (Neon，选择模型) [id=tab_stop_model_selector '
+            'help="下一个模型 (⇧⌘])" actions=[press] custom_actions=["Neon"]}'
         )
         == "neon"
     )
@@ -122,7 +123,12 @@ def test_downgrade_from_carbon_to_helium_refuses_approval(caplog: Any) -> None:
     assert second.actions == []
     assert backend.clicks == []
     assert "model_downgraded_to_helium" in second.skipped_reasons
-    assert any("Refusing auto-approval: conversation model unexpectedly downgraded from carbon to helium" in m for m in caplog.messages)
+    assert any(
+        "Refusing auto-approval: conversation model unexpectedly downgraded "
+        "from carbon to helium"
+        in m
+        for m in caplog.messages
+    )
 
 
 def test_manual_switch_back_to_neon_allows_approval_again() -> None:
@@ -198,6 +204,44 @@ def test_tree_without_model_selector_and_guard_disabled() -> None:
     res2 = approver2.scan_and_approve_once()
     assert len(res2.actions) == 1
     assert backend2.clicks == ["s2:7"]
+
+
+def test_generic_titles_do_not_cause_cross_conversation_downgrade_blocks() -> None:
+    approver = MacGeminiApprover(ApproverConfig(verify_dismissal=False))
+    for generic in (
+        "New Chat",
+        "Gemini",
+        "Google Gemini",
+        "Untitled",
+        "Chat",
+        "  gemini - new chat  ",
+        "Google Gemini: untitled",
+        "   ",
+    ):
+        assert approver._conversation_keys(None, generic) == []
+
+    assert approver._conversation_keys(None, "Gemini - Demo") == ["title:demo"]
+
+    windows = {"windows": [{"pid": 100, "window_id": 1, "layer": 0, "bounds": {"width": 1200}}]}
+    conv1_carbon = _tree(
+        "New Chat",
+        'AXButton (Carbon，选择模型) [id=tab_stop_model_selector custom_actions=["Carbon"]}',
+        with_card=False,
+    )
+    conv2_helium = _tree(
+        "New Chat",
+        'AXButton (Helium，选择模型) [id=tab_stop_model_selector custom_actions=["Helium"]}',
+        with_card=True,
+    )
+    backend = _FakeBackend(windows, [("s1", conv1_carbon), ("s2", conv2_helium)])
+    approver_scan = MacGeminiApprover(ApproverConfig(verify_dismissal=False), backend=backend)
+
+    first = approver_scan.scan_and_approve_once()
+    second = approver_scan.scan_and_approve_once()
+    assert first.actions == []
+    assert len(second.actions) == 1
+    assert "model_downgraded_to_helium" not in second.skipped_reasons
+    assert backend.clicks == ["s2:7"]
 
 
 def test_query_and_cli_config_wiring() -> None:

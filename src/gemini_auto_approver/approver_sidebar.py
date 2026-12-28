@@ -6,13 +6,13 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from .approver_state import ApprovalAction
-from .macos_ax import run_native_ax_tool
 from .card_matcher import (
     NEEDS_ATTENTION_RE,
     extract_window_conversation_title,
     parse_sidebar_conversations,
     sidebar_title_matches,
 )
+from .macos_ax import run_native_ax_tool
 
 
 class AXBackend(Protocol):
