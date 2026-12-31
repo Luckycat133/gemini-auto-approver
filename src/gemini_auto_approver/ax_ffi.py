@@ -86,10 +86,29 @@ class AXFFIBindings:
         self._asvc.AXUIElementPerformAction.restype = c_int32
         self._asvc.AXValueGetValue.argtypes = [c_void_p, c_int32, c_void_p]
         self._asvc.AXValueGetValue.restype = c_bool
+        create_sys_wide = getattr(self._asvc, "AXUIElementCreateSystemWide", None)
+        if create_sys_wide is not None:
+            create_sys_wide.argtypes = []
+            create_sys_wide.restype = c_void_p
+        set_timeout = getattr(self._asvc, "AXUIElementSetMessagingTimeout", None)
+        if set_timeout is not None:
+            set_timeout.argtypes = [c_void_p, ctypes.c_float]
+            set_timeout.restype = c_int32
 
         self._cf_str_tid = int(self._cf.CFStringGetTypeID())
         self._cf_arr_tid = int(self._cf.CFArrayGetTypeID())
         self._cf_bool_tid = int(self._cf.CFBooleanGetTypeID())
+
+        if create_sys_wide is not None and set_timeout is not None:
+            try:
+                sys_wide_ref = int(create_sys_wide() or 0)
+            except Exception:
+                sys_wide_ref = 0
+            if sys_wide_ref:
+                try:
+                    self._set_messaging_timeout(sys_wide_ref, 2.0)
+                finally:
+                    self._release(sys_wide_ref)
 
     def is_trusted(self) -> bool:
         try:
@@ -119,7 +138,22 @@ class AXFFIBindings:
         return int(self._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), idx) or 0)
 
     def _create_application(self, pid: int) -> int:
-        return int(self._asvc.AXUIElementCreateApplication(pid) or 0)
+        app_ref = int(self._asvc.AXUIElementCreateApplication(pid) or 0)
+        if app_ref:
+            self._set_messaging_timeout(app_ref, 2.0)
+        return app_ref
+
+    def _set_messaging_timeout(self, elem: int, timeout_seconds: float) -> int:
+        set_timeout = getattr(self._asvc, "AXUIElementSetMessagingTimeout", None)
+        if set_timeout is None or not elem:
+            return 0
+        try:
+            res = set_timeout(c_void_p(elem), ctypes.c_float(timeout_seconds))
+            if res is None:
+                return 0
+            return int(res)
+        except Exception:
+            return 0
 
     def _py_str(self, ref: int | None) -> str | None:
         if not ref or int(self._cf.CFGetTypeID(c_void_p(ref))) != self._cf_str_tid:

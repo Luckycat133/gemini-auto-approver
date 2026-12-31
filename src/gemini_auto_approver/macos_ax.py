@@ -12,6 +12,7 @@ import logging
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from typing import Any
@@ -188,6 +189,14 @@ class NativeAXRuntime:
                 self._ffi._release(ref)
         return snap_id
 
+    def _copy_windows_attr(self, app_ref: int) -> int | None:
+        wins_ref = self._ffi._ax_attr(app_ref, "AXWindows")
+        if wins_ref:
+            return wins_ref
+        sleep_fn = getattr(self, "_retry_sleep", time.sleep)
+        sleep_fn(0.15)
+        return self._ffi._ax_attr(app_ref, "AXWindows")
+
     def list_windows(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
         windows: list[dict[str, Any]] = []
         for pid in self._find_app_pids(app_name, bundle_id=bundle_id):
@@ -195,7 +204,7 @@ class NativeAXRuntime:
             if not app_ref:
                 continue
             try:
-                wins_ref = self._ffi._ax_attr(app_ref, "AXWindows")
+                wins_ref = self._copy_windows_attr(app_ref)
                 if not wins_ref:
                     continue
                 try:
@@ -240,7 +249,7 @@ class NativeAXRuntime:
         if not app_ref:
             return None
         try:
-            wins_ref = self._ffi._ax_attr(app_ref, "AXWindows")
+            wins_ref = self._copy_windows_attr(app_ref)
             if not wins_ref:
                 return None
             try:

@@ -146,6 +146,7 @@ LOCAL_QUERY_TERMS = (
 )
 LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"
 ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
+ALL_BUTTONS_CHAT_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField"
 
 DENY_LABELS = frozenset(
     {

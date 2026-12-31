@@ -157,6 +157,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Polling interval in seconds (default: 3.0, minimum: 0.2).",
     )
     watch_parser.add_argument(
+        "--max-backoff",
+        type=float,
+        default=None,
+        help="Maximum backoff interval in seconds after stalled scans (default: 15.0).",
+    )
+    watch_parser.add_argument(
         "--auto-heal-irpc",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -252,6 +258,13 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
                 except ValueError as exc:
                     parser.error(str(exc))
             interval = _parse_float(raw_interval, 3.0, minimum=0.2)
+            raw_max_backoff = args.max_backoff if args.max_backoff is not None else file_cfg.get("max_backoff", 15.0)
+            if isinstance(raw_max_backoff, int | float) and not isinstance(raw_max_backoff, bool):
+                try:
+                    _validate_strict_positive_finite(float(raw_max_backoff), "max_backoff")
+                except ValueError as exc:
+                    parser.error(str(exc))
+            max_backoff_seconds = _parse_float(raw_max_backoff, 15.0, minimum=0.2)
             if not args.as_json:
                 _emit_line(
                     f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
@@ -326,6 +339,7 @@ def main(argv: Sequence[str] | None = None, *, backend: AXBackend | None = None)
 
             approver.watch(
                 interval=interval,
+                max_backoff_seconds=max_backoff_seconds,
                 dry_run=app_config.dry_run,
                 target_chat_id=args.chat_id,
                 on_scan=_emit,

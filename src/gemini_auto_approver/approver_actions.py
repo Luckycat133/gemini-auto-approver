@@ -7,6 +7,7 @@ from typing import Any
 
 from .approver_state import ApprovalAction
 from .card_matcher import (
+    ALL_BUTTONS_CHAT_QUERY,
     ALL_BUTTONS_QUERY,
     APPROVAL_QUERY,
     AX_DELETE_GROUP_RE,
@@ -72,7 +73,8 @@ def extra_label_kwargs(config: Any) -> dict[str, Any]:
 def build_window_query(config: Any, *, include_local: bool, include_sidebar: bool = True) -> str:
     """Construct the accessibility query string for a window scan."""
     if config.approve_all_buttons or config.prefer_persistent_allow:
-        base = f"{ALL_BUTTONS_QUERY}|{LOCAL_QUERY_TERMS}" if include_local else ALL_BUTTONS_QUERY
+        all_buttons = ALL_BUTTONS_QUERY if include_sidebar else ALL_BUTTONS_CHAT_QUERY
+        base = f"{all_buttons}|{LOCAL_QUERY_TERMS}" if include_local else all_buttons
     elif include_local:
         base = LOCAL_CARD_QUERY
     elif include_sidebar:
@@ -203,6 +205,11 @@ def execute_approval(
             include_sidebar=chat_id is not None,
         )
         v_snap, v_tree, v_truncated = query_window_state(approver_obj, pid, wid, verify_query)
+        if v_snap is None or v_tree is None or v_truncated:
+            retry_delay = min(0.4, config.verify_delay_seconds) if config.verify_delay_seconds > 0 else 0.0
+            if retry_delay > 0:
+                approver_obj._sleep(retry_delay)
+            v_snap, v_tree, v_truncated = query_window_state(approver_obj, pid, wid, verify_query)
         if v_snap is None or v_tree is None or v_truncated:
             action.verified_dismissed = False
         elif chat_id is not None and current_conversation_id(v_tree) != chat_id:

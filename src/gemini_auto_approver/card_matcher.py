@@ -14,6 +14,7 @@ from gemini_auto_approver.card_patterns import (
     _TRAILING_SHORTCUT_HINT_RE,
     _ZERO_WIDTH_CONTROL_RE,
     AFFIRM_PRIORITY,
+    ALL_BUTTONS_CHAT_QUERY,
     ALL_BUTTONS_QUERY,
     ALLOW,
     ALLOW_ONCE,
@@ -59,6 +60,7 @@ from gemini_auto_approver.card_patterns import (
 
 __all__ = [
     "AFFIRM_PRIORITY",
+    "ALL_BUTTONS_CHAT_QUERY",
     "ALL_BUTTONS_QUERY",
     "ALLOW",
     "ALLOW_ONCE",

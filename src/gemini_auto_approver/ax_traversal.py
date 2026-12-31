@@ -18,6 +18,66 @@ from .ax_ffi import (
     _sanitize_single_line,
 )
 
+_SIDEBAR_QUERY_MARKERS = (
+    "sidebar.conversation.",
+    "需要注意",
+    "needs attention",
+    "axoutline",
+)
+_APPROVAL_QUERY_MARKERS = (
+    "axbutton",
+    "tab_stop_允许",
+    "tab_stop_取消",
+    "tab_stop_不允许",
+    "tab_stop_拒绝",
+    "tab_stop_allow",
+    "tab_stop_cancel",
+    "tab_stop_deny",
+    "allow once",
+    "always allow",
+    "允许一次",
+    "始终允许",
+    "在此对话中允许",
+    "allow in this conversation",
+    "allow in this chat",
+)
+_STRUCTURAL_ONLY_TERMS = frozenset(
+    {
+        "axwindow",
+        "axbutton",
+        "axradiobutton",
+        "axcheckbox",
+        "axtextfield",
+        "axgroup",
+        "axoutline",
+        "sidebar.conversation.",
+        "tab_stop_model_selector",
+        "tab_stop_允许",
+        "tab_stop_取消",
+        "tab_stop_不允许",
+        "tab_stop_拒绝",
+        "tab_stop_allow",
+        "tab_stop_cancel",
+        "tab_stop_deny",
+        "选择模型",
+        "select model",
+    }
+)
+
+
+def _should_skip_outline(query_terms: list[str]) -> bool:
+    if not query_terms:
+        return False
+    if any(marker in term for term in query_terms for marker in _SIDEBAR_QUERY_MARKERS):
+        return False
+    return any(marker in term for term in query_terms for marker in _APPROVAL_QUERY_MARKERS)
+
+
+def _can_skip_static_text_ipc(query_terms: list[str]) -> bool:
+    if not query_terms:
+        return False
+    return all(term in _STRUCTURAL_ONLY_TERMS for term in query_terms)
+
 
 class AXTreeTraverser:
     """Traverses an AXWindow subtree into compact markdown and retains pressable buttons."""
@@ -50,9 +110,12 @@ class AXTreeTraverser:
             self._ffi._release(children_ref)
         return " ".join(parts)
 
-    def card_group_label(self, elem: int) -> str:
+    def card_group_label(self, elem: int, children_ref: int | None = None) -> str:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
-        children_ref = self._ffi._ax_attr(elem, "AXChildren")
+        owned_ref = False
+        if children_ref is None:
+            children_ref = self._ffi._ax_attr(elem, "AXChildren")
+            owned_ref = True
         if not children_ref:
             return ""
         first_text = ""
@@ -95,7 +158,8 @@ class AXTreeTraverser:
                         finally:
                             self._ffi._release(sub_ref)
         finally:
-            self._ffi._release(children_ref)
+            if owned_ref:
+                self._ffi._release(children_ref)
         return first_text if (first_text and has_button) else ""
 
     def collect_window_state(
@@ -108,10 +172,12 @@ class AXTreeTraverser:
         store_snapshot: Callable[[dict[int, int]], str],
     ) -> dict[str, Any]:
         query_terms = [term.strip().casefold() for term in query.split("|") if term.strip()]
+        skip_outline = _should_skip_outline(query_terms)
+        skip_static_text_ipc = _can_skip_static_text_ipc(query_terms)
         deadline = time.monotonic() + max(0.5, timeout_ms / 1000.0)
 
         retained_elements: dict[int, int] = {}
-        stack: list[tuple[int, tuple[str, ...], str, int]] = [(root, (), "", 0)]
+        stack: list[tuple[int, tuple[str, ...], str, int, bool]] = [(root, (), "", 0, False)]
         lines: list[str] = []
         visited = 0
         row_idx = 0
@@ -134,6 +200,7 @@ class AXTreeTraverser:
             groups: tuple[str, ...],
             parent_role: str,
             depth: int,
+            in_outline: bool,
             *,
             reverse: bool = False,
             tail_limit: int | None = None,
@@ -159,22 +226,24 @@ class AXTreeTraverser:
                 child = self._ffi._array_item(arr_ref, cidx)
                 if child:
                     self._ffi._retain(child)
-                    stack.append((child, groups, parent_role, depth + 1))
+                    stack.append((child, groups, parent_role, depth + 1, in_outline))
 
         try:
             win_title = _sanitize_single_line(self._ffi._ax_str(root, "AXTitle")).replace('"', "'")
             lines.append(f'- [0] AXWindow "{win_title}"')
             while stack and visited < element_cap and time.monotonic() < deadline:
-                cur, groups, parent_role, depth = stack.pop()
+                cur, groups, parent_role, depth, in_outline = stack.pop()
                 visited += 1
                 keep_cur = False
+                children_ref: int | None = None
+                fetched_children = False
                 try:
                     role = self._ffi._ax_str(cur, "AXRole")
                     if role == "AXButton":
                         title = _sanitize_single_line(self._ffi._ax_str(cur, "AXTitle"))
                         desc = _sanitize_single_line(self._ffi._ax_str(cur, "AXDescription"))
                         ident = _sanitize_single_line(self._ffi._ax_str(cur, "AXIdentifier"))
-                        if not title and not desc:
+                        if not title and not desc and not in_outline:
                             desc = _sanitize_single_line(self.child_static_text(cur))
                         label = title or desc
                         haystack = f"{role} {label} {ident}".casefold()
@@ -213,8 +282,11 @@ class AXTreeTraverser:
                         group_label = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXDescription") or self._ffi._ax_str(cur, "AXTitle")
                         )
-                        if not group_label:
-                            group_label = self.card_group_label(cur)
+                        if not group_label and not in_outline and role not in _SKIP_DESCEND_ROLES:
+                            fetched_children = True
+                            children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                            if children_ref:
+                                group_label = self.card_group_label(cur, children_ref=children_ref)
                         lowered = group_label.casefold()
                         safe_group = group_label.replace("(", "[").replace(")", "]")
                         if group_label and ("删除" in group_label or "刪除" in group_label or "delete" in lowered):
@@ -222,7 +294,7 @@ class AXTreeTraverser:
                             append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
                         if group_label:
                             groups = (*groups, safe_group)
-                    elif role == "AXStaticText":
+                    elif role == "AXStaticText" and not in_outline and not skip_static_text_ipc:
                         text = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXValue")
                             or self._ffi._ax_str(cur, "AXTitle")
@@ -236,46 +308,50 @@ class AXTreeTraverser:
                         continue
 
                     if role == "AXOutline":
+                        if skip_outline:
+                            continue
                         vis_ref = self._ffi._ax_attr(cur, "AXVisibleRows")
                         if vis_ref:
                             try:
                                 if self._ffi._is_cf_array(vis_ref) and self._ffi._array_count(vis_ref) > 0:
-                                    enqueue_array(vis_ref, groups, role, depth)
+                                    enqueue_array(vis_ref, groups, role, depth, True)
                                     continue
                             finally:
                                 self._ffi._release(vis_ref)
-                        children_ref = self._ffi._ax_attr(cur, "AXChildren")
-                        if children_ref:
+                        outline_children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                        if outline_children_ref:
                             try:
                                 enqueue_array(
-                                    children_ref,
+                                    outline_children_ref,
                                     groups,
                                     role,
                                     depth,
+                                    True,
                                     head_limit=_MAX_OUTLINE_FALLBACK_ROWS,
                                 )
                             finally:
-                                self._ffi._release(children_ref)
+                                self._ffi._release(outline_children_ref)
                         continue
 
-                    children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                    if not fetched_children and children_ref is None:
+                        children_ref = self._ffi._ax_attr(cur, "AXChildren")
                     if children_ref:
-                        try:
-                            if role == "AXSplitGroup":
-                                enqueue_array(children_ref, groups, role, depth)
-                            elif role == "AXGroup" and parent_role == "AXScrollArea":
-                                enqueue_array(
-                                    children_ref,
-                                    groups,
-                                    role,
-                                    depth,
-                                    tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
-                                )
-                            else:
-                                enqueue_array(children_ref, groups, role, depth, reverse=True)
-                        finally:
-                            self._ffi._release(children_ref)
+                        if role == "AXSplitGroup":
+                            enqueue_array(children_ref, groups, role, depth, in_outline)
+                        elif role == "AXGroup" and parent_role == "AXScrollArea":
+                            enqueue_array(
+                                children_ref,
+                                groups,
+                                role,
+                                depth,
+                                in_outline,
+                                tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
+                            )
+                        else:
+                            enqueue_array(children_ref, groups, role, depth, in_outline, reverse=True)
                 finally:
+                    if children_ref:
+                        self._ffi._release(children_ref)
                     if not keep_cur:
                         self._ffi._release(cur)
         except BaseException:
