@@ -22,6 +22,14 @@ STALL_SKIP_REASONS = frozenset(
         "ax_unavailable_or_no_windows",
     }
 )
+CARD_REJECTION_SKIP_REASONS = frozenset(
+    {
+        "local_group_or_safety_rejected",
+        "delete_group_rejected",
+        "candidate_missing_local_machine_context",
+    }
+)
+WARNED_SKIP_REASONS = STALL_SKIP_REASONS | CARD_REJECTION_SKIP_REASONS
 DEFAULT_MAX_DEDUP_ENTRIES = 1024
 DEFAULT_MAX_STATE_BYTES = 2_097_152
 _SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})
@@ -295,7 +303,7 @@ class WatchWarningThrottler:
     last_emitted_at: dict[str, float] = field(default_factory=dict)
 
     def due_reasons(self, skipped_reasons: list[str], now: float | None = None) -> tuple[str, ...]:
-        reasons = tuple(dict.fromkeys(r for r in skipped_reasons if r in STALL_SKIP_REASONS))
+        reasons = tuple(dict.fromkeys(r for r in skipped_reasons if r in WARNED_SKIP_REASONS))
         if not reasons:
             return ()
         ts = time.monotonic() if now is None else now

@@ -408,3 +408,61 @@ def test_extracted_submodules_direct_units():
     assert isinstance(card_guards.extract_card_groups("# Card\n- [Button: Allow]"), list)
     assert card_patterns.normalize_label("Allow once") == "allow once"
     assert cli_format._timestamp()
+
+
+def test_grant_access_cards_locales_and_historical_exclusion():
+    from gemini_auto_approver.card_matcher import LOCAL_QUERY_TERMS
+
+    zh_cn_card = (
+        '- [0] AXWindow "Gemini - Test"\n'
+        '  - AXStaticText = "要授予对“\u2068Blender.app\u2069”的访问权限吗？"\n'
+        '  - [10] AXButton "拒绝" [actions=press]\n'
+        '  - [11] AXButton "允许" [actions=press]\n'
+    )
+    assert find_local_approval_button(zh_cn_card, "s1") == ("s1:11", "允许")
+
+    zh_cn_persistent_card = (
+        '- [0] AXWindow "Gemini - Test"\n'
+        '  - AXStaticText = "要授予对“\u2068Blender.app\u2069”的访问权限吗？"\n'
+        '  - [12] AXButton "取消" [actions=press]\n'
+        '  - [13] AXButton "允许一次" [actions=press]\n'
+        '  - [14] AXButton "始终允许" [actions=press]\n'
+    )
+    assert find_local_approval_button(
+        zh_cn_persistent_card, "s2", prefer_persistent_allow=True
+    ) == ("s2:14", "始终允许")
+
+    zh_tw_card = (
+        '- [0] AXWindow "Gemini - Test"\n'
+        '  - AXStaticText = "要授予對「\u2068Blender.app\u2069」的存取權限嗎？"\n'
+        '  - [20] AXButton "拒絕" [actions=press]\n'
+        '  - [21] AXButton "允許" [actions=press]\n'
+    )
+    assert find_local_approval_button(zh_tw_card, "s3") == ("s3:21", "允許")
+
+    en_card = (
+        '- [0] AXWindow "Gemini - Test"\n'
+        '  - AXStaticText = "Grant access to \"Blender.app\"?"\n'
+        '  - [30] AXButton "Deny" [actions=press]\n'
+        '  - [31] AXButton "Allow" [actions=press]\n'
+    )
+    assert find_local_approval_button(en_card, "s4") == ("s4:31", "allow")
+
+    resolved_flat_tree = (
+        '- [0] AXWindow "Gemini - Test"\n'
+        '  - AXStaticText = "要授予对“\u2068Blender.app\u2069”的访问权限吗？ · 允许"\n'
+        '  - [40] AXButton "取消" [actions=press]\n'
+        '  - [41] AXButton "继续" [actions=press]\n'
+    )
+    assert find_local_approval_button(resolved_flat_tree, "s5") is None
+    assert find_local_approval_button(resolved_flat_tree, "s5", approve_all_buttons=True) is None
+
+    query_terms = set(LOCAL_QUERY_TERMS.split("|"))
+    for sample in (
+        "要授予对“Blender.app”的访问权限吗？",
+        "要授予對「Blender.app」的存取權限嗎？",
+        'Grant access to "Blender.app"?',
+    ):
+        folded = sample.casefold()
+        assert any(term.casefold() in folded for term in query_terms)
+

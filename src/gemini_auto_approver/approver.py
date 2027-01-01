@@ -29,6 +29,7 @@ from .approver_sidebar import (
 )
 from .approver_state import ApproverConfig, ScanResult, StallBackoffTracker
 from .card_matcher import (
+    _ZERO_WIDTH_CONTROL_RE,
     AFFIRM_PRIORITY,
     ALL_BUTTONS_QUERY,
     ALLOW,
@@ -441,6 +442,12 @@ class MacGeminiApprover:
                         if found_sub is None or sub_snap is None or sub_tree is None:
                             if not any_window_state:
                                 result.skipped_reasons.append("window_state_unavailable")
+                            elif (
+                                use_local
+                                and sub_tree is not None
+                                and not LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", sub_tree))
+                            ):
+                                result.skipped_reasons.append("candidate_missing_local_machine_context")
                             continue
                         if self._is_frontmost(pid):
                             result.skipped_reasons.append("app_frontmost_skip_sidebar_switch")

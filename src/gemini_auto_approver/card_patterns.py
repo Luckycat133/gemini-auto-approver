@@ -11,10 +11,12 @@ LOCAL_MACHINE_CARD_RE = re.compile(
     r"on this (?:machine|computer|device|mac)\b|"
     r"(?:take actions )?in this app\b|"
     r"allow access to (?:the following )?(?:folder|directory|files?)\b|"
+    r"grant access to\b|"
     r"flagged as potentially unsafe|"
     r"review actions and information|"
     r"在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上|在本地|"
     r"在此应用上(?:执行操作)?|允许访问以下文件夹|"
+    r"(?:要)?授予(?:[对對][^\n]{0,120}?)?的(?:访问|存取)(?:权限|權限)|"
     r"请审核(?:你|您)认为可能敏感的操作|标记为可能不安全",
     re.IGNORECASE,
 )
@@ -62,8 +64,8 @@ NEEDS_ATTENTION_RE = re.compile(
     re.IGNORECASE,
 )
 LOCAL_GROUP_HEADER_RE = re.compile(
-    r"^(?:要运行|要允许|运行命令|执行|确认|允许访问|关联文件夹|搜索文件夹|"
-    r"run\b|allow gemini to\b|allow access\b|link folder\b|search folder\b|execute\b|confirm\b)",
+    r"^(?:要运行|要允许|要授予|授予对|授予访问|要授予對|授予對|授予存取|运行命令|执行|确认|允许访问|关联文件夹|搜索文件夹|"
+    r"run\b|allow gemini to\b|allow access\b|grant access\b|link folder\b|search folder\b|execute\b|confirm\b)",
     re.IGNORECASE,
 )
 QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
@@ -139,9 +141,9 @@ APPROVAL_QUERY = (
 )
 COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 LOCAL_QUERY_TERMS = (
-    "on your|on this|in this app|Allow Gemini|Allow access|"
+    "on your|on this|in this app|Allow Gemini|Allow access|grant access|Grant access|"
     "flagged as potentially unsafe|review actions and information|"
-    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|关联文件夹|搜索文件夹|"
+    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|授予对|授予访问|授予對|授予存取|关联文件夹|搜索文件夹|"
     "请审核|可能敏感的操作|可能不安全|跳过|Skip"
 )
 LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"

@@ -7,6 +7,7 @@ from typing import Any
 
 from .approver_state import ApprovalAction
 from .card_matcher import (
+    _ZERO_WIDTH_CONTROL_RE,
     ALL_BUTTONS_CHAT_QUERY,
     ALL_BUTTONS_QUERY,
     APPROVAL_QUERY,
@@ -123,7 +124,7 @@ def match_approval_button(
     if use_local_mode(config, target_chat_id):
         if target_chat_id is not None and current_conversation_id(tree) != target_chat_id:
             return None
-        if not LOCAL_MACHINE_CARD_RE.search(tree):
+        if not LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", tree)):
             skipped_reasons.append("missing_local_machine_context")
             return None
         found = find_local_approval_button(

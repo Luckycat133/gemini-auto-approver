@@ -346,3 +346,55 @@ def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():
     )
     approver_unavail.watch(interval=1.0, max_iterations=10, max_backoff_seconds=90.0)
     assert sleeps_unavail == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 90.0, 90.0, 1.0]
+
+
+def test_watch_warning_throttler_and_candidate_missing_local_context():
+    from gemini_auto_approver.approver_state import WatchWarningThrottler
+
+    throttler = WatchWarningThrottler(cooldown_seconds=60.0)
+    assert throttler.due_reasons(["missing_local_machine_context"], now=100.0) == ()
+    emitted_first = throttler.due_reasons(
+        [
+            "local_group_or_safety_rejected",
+            "delete_group_rejected",
+            "candidate_missing_local_machine_context",
+        ],
+        now=100.0,
+    )
+    assert emitted_first == (
+        "local_group_or_safety_rejected",
+        "delete_group_rejected",
+        "candidate_missing_local_machine_context",
+    )
+    assert throttler.due_reasons(["local_group_or_safety_rejected"], now=130.0) == ()
+    assert throttler.due_reasons(["local_group_or_safety_rejected"], now=161.0) == (
+        "local_group_or_safety_rejected",
+    )
+
+    class _SidebarMissingContextBackend:
+        def list_windows(self, app_name: str, bundle_id: str | None = None):
+            return {"windows": [{"pid": 1, "window_id": 2, "layer": 0, "bounds": {"width": 1080, "height": 720}}]}
+
+        def list_apps(self, app_name: str, bundle_id: str | None = None):
+            return {"apps": [{"pid": 1, "active": False}]}
+
+        def get_window_state(self, *, pid: int, window_id: int, query: str, max_elements: int, timeout_ms: int):
+            return {
+                "snapshot_id": "s1",
+                "truncated": False,
+                "tree_markdown": (
+                    '- [0] AXWindow "Gemini - Other"\n'
+                    "  - [11] AXButton (“Scheduled”，需要注意) [id=sidebar.conversation.c_scheduled actions=[press]]\n"
+                ),
+            }
+
+        def click(self, element_token: str):
+            return {"ok": True, "delivery_mode": "background"}
+
+    approver = MacGeminiApprover(
+        ApproverConfig(require_local_context=True, verify_dismissal=False),
+        backend=_SidebarMissingContextBackend(),
+    )
+    result = approver.scan_and_approve_once()
+    assert "candidate_missing_local_machine_context" in result.skipped_reasons
+

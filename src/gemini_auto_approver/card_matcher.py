@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from gemini_auto_approver.card_guards import (
     _extract_card_groups_with_buttons,
     extract_card_groups,
@@ -301,6 +303,17 @@ def find_approval_button(
     return _select_button_entries(_parse_button_entries(tree_markdown), snapshot_id, **kwargs)
 
 
+_RESOLVED_CARD_MARKER_RE = re.compile(
+    r"·\s*(?:允许|始终允许|允许一次|不允许|拒绝|取消|允許|始終允許|允許一次|不允許|拒絕"
+    r"|Allow|Always allow|Allow once|Deny|Cancel)[\"']?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_resolved_historical_line(line: str) -> bool:
+    return "AXStaticText" in line and bool(_RESOLVED_CARD_MARKER_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", line)))
+
+
 def find_local_approval_button(
     tree_markdown: str,
     snapshot_id: str,
@@ -357,7 +370,11 @@ def find_local_approval_button(
         if skip_questions and is_question_group(group):
             continue
         group_entries = _parse_button_entries(group)
-        has_local_text = bool(LOCAL_MACHINE_CARD_RE.search(group))
+        has_local_text = any(
+            not _is_resolved_historical_line(ln)
+            and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", ln))
+            for ln in group.splitlines()
+        )
         has_shortcut_card = (
             2 <= len(group_entries) <= 4
             and any(esc for _, _, esc, _ in group_entries)
@@ -388,7 +405,11 @@ def find_local_approval_button(
         # Flat native AX trees may emit an unlabeled SwiftUI card at the tail without an AXGroup header.
         last_local_idx = -1
         for idx, line in enumerate(lines):
-            if "AXStaticText" in line and LOCAL_MACHINE_CARD_RE.search(line):
+            if (
+                "AXStaticText" in line
+                and not _is_resolved_historical_line(line)
+                and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", line))
+            ):
                 last_local_idx = idx
         if last_local_idx >= 0:
             tail_lines = lines[last_local_idx:]
