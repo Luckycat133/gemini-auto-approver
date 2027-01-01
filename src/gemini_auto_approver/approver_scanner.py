@@ -6,6 +6,11 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from .approver_actions import (
+    is_unverified_card_on_cooldown,
+    record_unverified_card,
+    unverified_card_key,
+)
 from .approver_sidebar import scan_sidebar_candidates
 from .approver_state import ApprovalAction, ScanResult
 from .card_matcher import (
@@ -60,6 +65,8 @@ def scan_windows_once(
 
     use_local = approver_obj._use_local_mode(target_chat_id)
     query = approver_obj._build_window_query(include_local=use_local)
+    if target_chat_id and target_chat_id not in query:
+        query = f"{query}|{target_chat_id}"
     readable_windows = 0
     unavailable_windows = 0
 
@@ -106,22 +113,38 @@ def scan_windows_once(
                     return result
                 found = None
         if found is not None:
-            action = approver_obj._execute_approval(
+            resolved_chat_id = target_chat_id or (current_conversation_id(tree) if use_local else None)
+            card_key = unverified_card_key(
                 pid=pid,
                 wid=wid,
-                token=found[0],
-                label=found[1],
-                chat_id=target_chat_id or (current_conversation_id(tree) if use_local else None),
+                chat_id=resolved_chat_id,
                 window_title=orig_title,
-                via_sidebar=False,
-                dry_run=effective_dry_run,
-                require_local=use_local,
-                before_click=before_click,
+                label=found[1],
+                tree=tree,
             )
-            result.actions.append(action)
-            if target_chat_id is not None:
-                return result
-            continue
+            if not effective_dry_run and is_unverified_card_on_cooldown(approver_obj, card_key):
+                result.skipped_reasons.append("unverified_click_cooldown")
+                if target_chat_id is not None:
+                    return result
+            else:
+                action = approver_obj._execute_approval(
+                    pid=pid,
+                    wid=wid,
+                    token=found[0],
+                    label=found[1],
+                    chat_id=resolved_chat_id,
+                    window_title=orig_title,
+                    via_sidebar=False,
+                    dry_run=effective_dry_run,
+                    require_local=use_local,
+                    before_click=before_click,
+                )
+                if action.clicked and action.error is None and action.verified_dismissed is False:
+                    record_unverified_card(approver_obj, card_key)
+                result.actions.append(action)
+                if target_chat_id is not None:
+                    return result
+                continue
 
         if scan_sidebar_candidates(
             approver_obj,

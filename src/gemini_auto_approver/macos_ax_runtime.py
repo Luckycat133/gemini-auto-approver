@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -19,16 +20,38 @@ from .ax_ffi import (
 )
 from .ax_traversal import AXTreeTraverser
 
-__all__ = ["NativeAXRuntime"]
+__all__ = ["NativeAXRuntime", "_PID_CACHE_TTL_SECONDS"]
+
+_PID_CACHE_TTL_SECONDS = 8.0
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Return True if pid exists (including EPERM), False if gone or invalid."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 class NativeAXRuntime:
     """Thin AXUIElement runtime built on CoreFoundation + ApplicationServices FFI."""
 
-    def __init__(self, ffi: AXFFIBindings | None = None) -> None:
+    def __init__(
+        self,
+        ffi: AXFFIBindings | None = None,
+        *,
+        pid_cache_ttl_seconds: float = _PID_CACHE_TTL_SECONDS,
+    ) -> None:
         self._ffi_binding = ffi if ffi is not None else AXFFIBindings()
         self._lock = threading.Lock()
         self._snapshots: OrderedDict[str, dict[int, int]] = OrderedDict()
+        self._pid_cache: dict[tuple[str, str | None], tuple[float, list[int]]] = {}
+        self._pid_cache_ttl_seconds = max(0.0, float(pid_cache_ttl_seconds))
 
     @property
     def _ffi(self) -> Any:
@@ -54,6 +77,17 @@ class NativeAXRuntime:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
         return AXTreeTraverser(self._ffi).card_group_label(elem)
 
+    def clear_pid_cache(self, app_name: str | None = None, bundle_id: str | None = None) -> None:
+        """Invalidate cached PIDs for one app/bundle key or for all entries."""
+        with self._lock:
+            cache = self.__dict__.get("_pid_cache")
+            if not isinstance(cache, dict):
+                return
+            if app_name is None:
+                cache.clear()
+            else:
+                cache.pop((app_name, bundle_id), None)
+
     def _find_pids_by_bundle_id(self, bundle_id: str) -> list[int]:
         try:
             proc = subprocess.run(
@@ -75,7 +109,7 @@ class NativeAXRuntime:
                 pids.append(pid)
         return pids
 
-    def _find_app_pids(self, app_name: str, bundle_id: str | None = None) -> list[int]:
+    def _discover_app_pids(self, app_name: str, bundle_id: str | None = None) -> list[int]:
         if bundle_id:
             return self._find_pids_by_bundle_id(bundle_id)
         try:
@@ -100,11 +134,35 @@ class NativeAXRuntime:
                 pids.append(pid)
         return pids
 
+    def _find_app_pids(self, app_name: str, bundle_id: str | None = None) -> list[int]:
+        cache_key = (app_name, bundle_id)
+        ttl = float(getattr(self, "_pid_cache_ttl_seconds", _PID_CACHE_TTL_SECONDS))
+        now = time.monotonic()
+        if ttl > 0:
+            with self._lock:
+                cache = self.__dict__.setdefault("_pid_cache", {})
+                cached = cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < ttl:
+                cached_pids = cached[1]
+                if cached_pids and all(_pid_is_alive(pid) for pid in cached_pids):
+                    return list(cached_pids)
+                self.clear_pid_cache(app_name, bundle_id)
+
+        pids = self._discover_app_pids(app_name, bundle_id=bundle_id)
+        if pids and ttl > 0:
+            with self._lock:
+                cache = self.__dict__.setdefault("_pid_cache", {})
+                cache[cache_key] = (now, list(pids))
+        return pids
+
     def close(self) -> None:
         """Release all retained AX element references across cached snapshots."""
         with self._lock:
             snapshots = list(self._snapshots.values())
             self._snapshots.clear()
+            cache = self.__dict__.get("_pid_cache")
+            if isinstance(cache, dict):
+                cache.clear()
         for snap_map in snapshots:
             for ref in snap_map.values():
                 self._ffi._release(ref)
@@ -130,18 +188,22 @@ class NativeAXRuntime:
         sleep_fn(0.15)
         return self._ffi._ax_attr(app_ref, "AXWindows")
 
-    def list_windows(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
+    def _query_windows_for_pids(self, pids: list[int]) -> tuple[list[dict[str, Any]], bool]:
         windows: list[dict[str, Any]] = []
-        for pid in self._find_app_pids(app_name, bundle_id=bundle_id):
+        ax_failed = False
+        for pid in pids:
             app_ref = self._ffi._create_application(pid)
             if not app_ref:
+                ax_failed = True
                 continue
             try:
                 wins_ref = self._copy_windows_attr(app_ref)
                 if not wins_ref:
+                    ax_failed = True
                     continue
                 try:
                     if not self._ffi._is_cf_array(wins_ref):
+                        ax_failed = True
                         continue
                     count = self._ffi._array_count(wins_ref)
                     for idx in range(count):
@@ -162,19 +224,38 @@ class NativeAXRuntime:
                     self._ffi._release(wins_ref)
             finally:
                 self._ffi._release(app_ref)
+        return windows, ax_failed
+
+    def list_windows(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
+        cache = self.__dict__.get("_pid_cache")
+        had_cached = isinstance(cache, dict) and (app_name, bundle_id) in cache
+        pids = self._find_app_pids(app_name, bundle_id=bundle_id)
+        windows, ax_failed = self._query_windows_for_pids(pids)
+        if ax_failed or not windows:
+            self.clear_pid_cache(app_name, bundle_id)
+            if had_cached and not windows:
+                fresh_pids = self._find_app_pids(app_name, bundle_id=bundle_id)
+                if fresh_pids and fresh_pids != pids:
+                    windows, fresh_failed = self._query_windows_for_pids(fresh_pids)
+                    if fresh_failed or not windows:
+                        self.clear_pid_cache(app_name, bundle_id)
         return {"windows": windows}
 
     def list_apps(self, app_name: str = "Gemini", bundle_id: str | None = None) -> dict[str, Any]:
         apps: list[dict[str, Any]] = []
+        ax_failed = False
         for pid in self._find_app_pids(app_name, bundle_id=bundle_id):
             app_ref = self._ffi._create_application(pid)
             if not app_ref:
+                ax_failed = True
                 continue
             try:
                 frontmost = self._ffi._ax_bool(app_ref, "AXFrontmost")
                 apps.append({"pid": pid, "name": app_name, "bundle_id": bundle_id, "active": frontmost})
             finally:
                 self._ffi._release(app_ref)
+        if ax_failed or not apps:
+            self.clear_pid_cache(app_name, bundle_id)
         return {"apps": apps}
 
     def _copy_window_root(self, pid: int, window_id: int) -> int | None:
@@ -212,6 +293,7 @@ class NativeAXRuntime:
     ) -> dict[str, Any] | None:
         root = self._copy_window_root(pid, window_id)
         if not root:
+            self.clear_pid_cache()
             return None
         traverser = AXTreeTraverser(self._ffi)
         return traverser.collect_window_state(

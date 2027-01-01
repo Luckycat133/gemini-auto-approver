@@ -29,7 +29,7 @@ from .cli_format import (
     _timestamp,
 )
 from .cli_parser import _add_common_scan_args, _add_target_args, build_parser
-from .cli_watch import _run_watch_command
+from .cli_watch import _configure_watch_logging, _run_watch_command
 from .cua_driver import APP_NAME, BUNDLE_ID, CuaDriverBackend
 from .macos_ax import check_accessibility_status, native_macos_ax_available
 
@@ -39,6 +39,7 @@ __all__ = [
     "_add_common_scan_args",
     "_add_target_args",
     "_config_from_args",
+    "_configure_watch_logging",
     "_emit_line",
     "_format_doctor_text",
     "_format_scan_text",

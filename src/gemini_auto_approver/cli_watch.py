@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import sys
 import time
@@ -16,7 +17,35 @@ from .cli_config import _parse_float, _validate_strict_positive_finite
 from .cli_format import _emit_line, _format_scan_text, _timestamp
 from .cua_driver import APP_NAME, BUNDLE_ID
 
-__all__ = ["_run_watch_command"]
+__all__ = ["_configure_watch_logging", "_run_watch_command"]
+
+_WATCH_LOG_FORMAT = "[%(asctime)s] %(levelname)s %(name)s: %(message)s"
+_WATCH_LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
+
+
+class _LiveStderrHandler(logging.StreamHandler[Any]):
+    """StreamHandler that always targets current sys.stderr cleanly."""
+
+    _gemini_watch_handler = True
+
+    def __init__(self) -> None:
+        super().__init__(stream=None)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.stream = sys.stderr
+        super().emit(record)
+
+
+def _configure_watch_logging() -> logging.Logger:
+    """Attach a timestamped stderr handler on the package logger once for watch mode."""
+    pkg_logger = logging.getLogger("gemini_auto_approver")
+    if pkg_logger.level == logging.NOTSET or pkg_logger.level > logging.WARNING:
+        pkg_logger.setLevel(logging.WARNING)
+    if not any(getattr(h, "_gemini_watch_handler", False) for h in pkg_logger.handlers):
+        handler = _LiveStderrHandler()
+        handler.setFormatter(logging.Formatter(_WATCH_LOG_FORMAT, datefmt=_WATCH_LOG_DATEFMT))
+        pkg_logger.addHandler(handler)
+    return pkg_logger
 
 
 def _parse_watch_timing(
@@ -70,6 +99,7 @@ def _run_watch_command(
     selected_backend: str,
     parser: argparse.ArgumentParser,
 ) -> int:
+    _configure_watch_logging()
     interval, max_backoff_seconds = _parse_watch_timing(args, file_cfg, parser)
     if not args.as_json:
         _emit_line(

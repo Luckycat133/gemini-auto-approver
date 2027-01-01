@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from .approver_actions import (
+    is_unverified_card_on_cooldown,
+    record_unverified_card,
+    unverified_card_key,
+)
 from .approver_state import ApprovalAction, ScanResult
 from .card_matcher import (
     _ZERO_WIDTH_CONTROL_RE,
@@ -272,6 +277,19 @@ def scan_sidebar_candidates(
                 if target_chat_id is not None:
                     return True
                 continue
+            card_key = unverified_card_key(
+                pid=pid,
+                wid=wid,
+                chat_id=cid,
+                window_title=sub_title,
+                label=found_sub[1],
+                tree=sub_tree,
+            )
+            if not effective_dry_run and is_unverified_card_on_cooldown(approver_obj, card_key):
+                result.skipped_reasons.append("unverified_click_cooldown")
+                if target_chat_id is not None:
+                    return True
+                continue
             action = approver_obj._execute_approval(
                 pid=pid,
                 wid=wid,
@@ -284,6 +302,8 @@ def scan_sidebar_candidates(
                 require_local=use_local,
                 before_click=before_click,
             )
+            if action.clicked and action.error is None and action.verified_dismissed is False:
+                record_unverified_card(approver_obj, card_key)
             result.actions.append(action)
             if target_chat_id is not None:
                 return True

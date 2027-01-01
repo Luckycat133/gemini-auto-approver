@@ -24,6 +24,9 @@ from .ax_query_filter import (
     _format_static_text_line,
     _is_delete_group_label,
     _should_skip_outline,
+    _sidebar_row_needs_press_probe,
+    derive_card_group_label,
+    extract_child_static_text,
 )
 
 __all__ = [
@@ -40,88 +43,17 @@ class AXTreeTraverser:
         self._ffi = ffi
 
     def child_static_text(self, elem: int) -> str:
-        children_ref = self._ffi._ax_attr(elem, "AXChildren")
-        if not children_ref:
-            return ""
-        parts: list[str] = []
-        try:
-            if not self._ffi._is_cf_array(children_ref):
-                return ""
-            count = self._ffi._array_count(children_ref)
-            for cidx in range(count):
-                child = self._ffi._array_item(children_ref, cidx)
-                if not child:
-                    continue
-                if self._ffi._ax_str(child, "AXRole") == "AXStaticText":
-                    text = (
-                        self._ffi._ax_str(child, "AXValue")
-                        or self._ffi._ax_str(child, "AXTitle")
-                        or self._ffi._ax_str(child, "AXDescription")
-                    ).strip()
-                    if text:
-                        parts.append(text)
-        finally:
-            self._ffi._release(children_ref)
-        return " ".join(parts)
+        return extract_child_static_text(self._ffi, elem)
 
-    def _group_has_direct_button(self, child: int) -> bool:
-        sub_ref = self._ffi._ax_attr(child, "AXChildren")
-        if not sub_ref:
-            return False
-        try:
-            if not self._ffi._is_cf_array(sub_ref):
-                return False
-            sub_count = self._ffi._array_count(sub_ref)
-            if not (1 <= sub_count <= 6):
-                return False
-            for sidx in range(sub_count):
-                sub = self._ffi._array_item(sub_ref, sidx)
-                if sub and self._ffi._ax_str(sub, "AXRole") == "AXButton":
-                    return True
-            return False
-        finally:
-            self._ffi._release(sub_ref)
-
-    def card_group_label(self, elem: int, children_ref: int | None = None) -> str:
+    def card_group_label(
+        self,
+        elem: int,
+        children_ref: int | None = None,
+        *,
+        child_cache: dict[int, tuple[str, str | None]] | None = None,
+    ) -> str:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
-        owned_ref = False
-        if children_ref is None:
-            children_ref = self._ffi._ax_attr(elem, "AXChildren")
-            owned_ref = True
-        if not children_ref:
-            return ""
-        first_text = ""
-        has_button = False
-        try:
-            if not self._ffi._is_cf_array(children_ref):
-                return ""
-            count = self._ffi._array_count(children_ref)
-            if count < 2 or count > 12:
-                return ""
-            for cidx in range(count):
-                child = self._ffi._array_item(children_ref, cidx)
-                if not child:
-                    continue
-                crole = self._ffi._ax_str(child, "AXRole")
-                if crole in {"AXTextArea", "AXOutline", "AXScrollArea", "AXSplitGroup"}:
-                    return ""
-                if crole == "AXButton":
-                    has_button = True
-                elif crole == "AXStaticText" and not first_text:
-                    text = _sanitize_single_line(
-                        self._ffi._ax_str(child, "AXValue")
-                        or self._ffi._ax_str(child, "AXTitle")
-                        or self._ffi._ax_str(child, "AXDescription")
-                    )
-                    if text:
-                        first_text = text[:120]
-                elif crole == "AXGroup" and not has_button:
-                    if self._group_has_direct_button(child):
-                        has_button = True
-        finally:
-            if owned_ref:
-                self._ffi._release(children_ref)
-        return first_text if (first_text and has_button) else ""
+        return derive_card_group_label(self._ffi, elem, children_ref=children_ref, child_cache=child_cache)
 
     def collect_window_state(
         self,
@@ -138,7 +70,9 @@ class AXTreeTraverser:
         deadline = time.monotonic() + max(0.5, timeout_ms / 1000.0)
 
         retained_elements: dict[int, int] = {}
-        stack: list[tuple[int, tuple[str, ...], str, int, bool]] = [(root, (), "", 0, False)]
+        stack: list[tuple[int, tuple[str, ...], str, int, bool, str | None, str | None]] = [
+            (root, (), "", 0, False, None, None)
+        ]
         lines: list[str] = []
         visited = 0
         row_idx = 0
@@ -166,6 +100,7 @@ class AXTreeTraverser:
             reverse: bool = False,
             tail_limit: int | None = None,
             head_limit: int | None = None,
+            prefetched: dict[int, tuple[str, str | None]] | None = None,
         ) -> None:
             nonlocal depth_capped
             if depth >= _MAX_AX_DEPTH:
@@ -186,39 +121,49 @@ class AXTreeTraverser:
                 child = self._ffi._array_item(arr_ref, cidx)
                 if child:
                     self._ffi._retain(child)
-                    stack.append((child, groups, parent_role, depth + 1, in_outline))
+                    cached = prefetched.get(cidx) if prefetched else None
+                    c_role, c_text = cached if cached is not None else (None, None)
+                    stack.append((child, groups, parent_role, depth + 1, in_outline, c_role, c_text))
 
         try:
             win_title = _sanitize_single_line(self._ffi._ax_str(root, "AXTitle")).replace('"', "'")
+            active_title = win_title[len("Gemini - ") :].strip() if win_title.startswith("Gemini - ") else win_title
             lines.append(f'- [0] AXWindow "{win_title}"')
             while stack and visited < element_cap and time.monotonic() < deadline:
-                cur, groups, parent_role, depth, in_outline = stack.pop()
+                cur, groups, parent_role, depth, in_outline, cached_role, cached_text = stack.pop()
                 visited += 1
                 keep_cur = False
                 children_ref: int | None = None
                 fetched_children = False
+                prefetched_children: dict[int, tuple[str, str | None]] | None = None
                 try:
-                    role = self._ffi._ax_str(cur, "AXRole")
+                    role = cached_role if cached_role is not None else self._ffi._ax_str(cur, "AXRole")
                     if role == "AXButton":
                         title = _sanitize_single_line(self._ffi._ax_str(cur, "AXTitle"))
                         desc = _sanitize_single_line(self._ffi._ax_str(cur, "AXDescription"))
                         ident = _sanitize_single_line(self._ffi._ax_str(cur, "AXIdentifier"))
                         if not title and not desc and not in_outline:
                             desc = _sanitize_single_line(self.child_static_text(cur))
-                        haystack = f"{role} {title or desc} {ident}".casefold()
+                        label = title or desc
+                        haystack = f"{role} {label} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
-                            enabled = self._ffi._ax_bool(cur, "AXEnabled")
-                            pressable = self._ffi._ax_supports_press(cur)
+                            skip_press_probe = (
+                                in_outline
+                                and ident.startswith("sidebar.conversation.")
+                                and not _sidebar_row_needs_press_probe(
+                                    ident=ident,
+                                    label=desc or title,
+                                    active_title=active_title,
+                                    query_terms=query_terms,
+                                )
+                            )
+                            enabled = None if skip_press_probe else self._ffi._ax_bool(cur, "AXEnabled")
+                            pressable = False if skip_press_probe else self._ffi._ax_supports_press(cur)
                             row_idx += 1
                             append_context(
                                 groups,
                                 _format_button_line(
-                                    row_idx,
-                                    title=title,
-                                    desc=desc,
-                                    ident=ident,
-                                    pressable=pressable,
-                                    enabled=enabled,
+                                    row_idx, title=title, desc=desc, ident=ident, pressable=pressable, enabled=enabled
                                 ),
                             )
                             if pressable and enabled is not False:
@@ -228,8 +173,7 @@ class AXTreeTraverser:
                         label = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXTitle") or self._ffi._ax_str(cur, "AXDescription")
                         )
-                        haystack = f"{role} {label}".casefold()
-                        if not query_terms or any(term in haystack for term in query_terms):
+                        if not query_terms or any(term in f"{role} {label}".casefold() for term in query_terms):
                             row_idx += 1
                             append_context(groups, _format_question_widget_line(row_idx, role, label))
                     elif role == "AXGroup":
@@ -240,7 +184,10 @@ class AXTreeTraverser:
                             fetched_children = True
                             children_ref = self._ffi._ax_attr(cur, "AXChildren")
                             if children_ref:
-                                group_label = self.card_group_label(cur, children_ref=children_ref)
+                                prefetched_children = {}
+                                group_label = self.card_group_label(
+                                    cur, children_ref=children_ref, child_cache=prefetched_children
+                                )
                         safe_group = group_label.replace("(", "[").replace(")", "]")
                         if _is_delete_group_label(group_label):
                             row_idx += 1
@@ -248,17 +195,20 @@ class AXTreeTraverser:
                         if group_label:
                             groups = (*groups, safe_group)
                     elif role == "AXStaticText" and not in_outline and not skip_static_text_ipc:
-                        text = _sanitize_single_line(
-                            self._ffi._ax_str(cur, "AXValue")
-                            or self._ffi._ax_str(cur, "AXTitle")
-                            or self._ffi._ax_str(cur, "AXDescription")
+                        text = (
+                            cached_text
+                            if cached_text is not None
+                            else _sanitize_single_line(
+                                self._ffi._ax_str(cur, "AXValue")
+                                or self._ffi._ax_str(cur, "AXTitle")
+                                or self._ffi._ax_str(cur, "AXDescription")
+                            )
                         )
                         if text and (not query_terms or any(term in text.casefold() for term in query_terms)):
                             append_context(groups, _format_static_text_line(text))
 
                     if role in _SKIP_DESCEND_ROLES:
                         continue
-
                     if role == "AXOutline":
                         if skip_outline:
                             continue
@@ -289,7 +239,7 @@ class AXTreeTraverser:
                         children_ref = self._ffi._ax_attr(cur, "AXChildren")
                     if children_ref:
                         if role == "AXSplitGroup":
-                            enqueue_array(children_ref, groups, role, depth, in_outline)
+                            enqueue_array(children_ref, groups, role, depth, in_outline, prefetched=prefetched_children)
                         elif role == "AXGroup" and parent_role == "AXScrollArea":
                             enqueue_array(
                                 children_ref,
@@ -298,9 +248,18 @@ class AXTreeTraverser:
                                 depth,
                                 in_outline,
                                 tail_limit=_MAX_CONVERSATION_TAIL_CHILDREN,
+                                prefetched=prefetched_children,
                             )
                         else:
-                            enqueue_array(children_ref, groups, role, depth, in_outline, reverse=True)
+                            enqueue_array(
+                                children_ref,
+                                groups,
+                                role,
+                                depth,
+                                in_outline,
+                                reverse=True,
+                                prefetched=prefetched_children,
+                            )
                 finally:
                     if children_ref:
                         self._ffi._release(children_ref)

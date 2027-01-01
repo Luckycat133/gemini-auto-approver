@@ -24,7 +24,7 @@ from .approver_sidebar import (
     NativeAXBackend,
     restore_sidebar_tab,
 )
-from .approver_state import ApproverConfig, ScanResult, StallBackoffTracker
+from .approver_state import ApprovalDedupCache, ApproverConfig, ScanResult, StallBackoffTracker
 from .card_matcher import (
     AFFIRM_PRIORITY,
     ALL_BUTTONS_QUERY,
@@ -122,11 +122,14 @@ class MacGeminiApprover:
         *,
         backend: AXBackend | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config or ApproverConfig()
         self.backend: AXBackend = backend or NativeAXBackend()
         self._sleep = sleep_fn
+        self._monotonic = clock_fn
         self._lock = threading.Lock()
+        self._unverified_cooldown_cache = ApprovalDedupCache()
         self._model_guard = ModelDowngradeTracker(max_tracked=256)
         self._high_tier_models = self._model_guard._high_tier_models
         self._max_tracked_conversations = self._model_guard._max_tracked_conversations
@@ -267,13 +270,18 @@ class MacGeminiApprover:
                 try:
                     result = self.scan_and_approve_once(target_chat_id=target_chat_id, dry_run=dry_run)
                     total_approved += result.approved_count
-                    if on_scan is not None:
-                        on_scan(result)
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
                     logger.exception("Transient error during watch scan iteration; backing off")
                     result = ScanResult(skipped_reasons=["window_state_unavailable"])
+                if on_scan is not None:
+                    try:
+                        on_scan(result)
+                    except (KeyboardInterrupt, SystemExit):
+                        raise
+                    except Exception:
+                        logger.exception("Error in watch on_scan callback")
                 iterations += 1
                 if max_iterations is not None and iterations >= max_iterations:
                     break

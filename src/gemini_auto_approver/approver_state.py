@@ -27,9 +27,15 @@ CARD_REJECTION_SKIP_REASONS = frozenset(
         "local_group_or_safety_rejected",
         "delete_group_rejected",
         "candidate_missing_local_machine_context",
+        "model_downgraded_to_helium",
     }
 )
-WARNED_SKIP_REASONS = STALL_SKIP_REASONS | CARD_REJECTION_SKIP_REASONS
+OPERATIONAL_WARNING_SKIP_REASONS = frozenset(
+    {
+        "secondary_window_unavailable",
+    }
+)
+WARNED_SKIP_REASONS = STALL_SKIP_REASONS | CARD_REJECTION_SKIP_REASONS | OPERATIONAL_WARNING_SKIP_REASONS
 DEFAULT_MAX_DEDUP_ENTRIES = 1024
 DEFAULT_MAX_STATE_BYTES = 2_097_152
 _SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})
@@ -216,6 +222,7 @@ class ApproverConfig:
     verify_dismissal: bool = True
     switch_delay_seconds: float = 0.8
     verify_delay_seconds: float = 0.8
+    unverified_cooldown_seconds: float = 30.0
     timeout_ms: int = 20000
     max_elements: int = 2000
     max_sidebar_candidates: int = 3

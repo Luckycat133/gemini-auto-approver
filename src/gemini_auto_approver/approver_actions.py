@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +24,50 @@ from .card_matcher import (
     find_local_approval_button,
     parse_ax_buttons,
 )
+
+_ROW_PREFIX_RE = re.compile(r"^\s*-\s*\[\d+\]\s*")
+
+
+def unverified_card_key(
+    *,
+    pid: int,
+    wid: int,
+    chat_id: str | None,
+    window_title: str | None,
+    label: str,
+    tree: str = "",
+) -> str:
+    """Compute a stable per-card fingerprint ignoring ephemeral row numbers and sidebar rows."""
+    scope = chat_id or (window_title or "").strip().casefold()
+    card_lines = [
+        _ROW_PREFIX_RE.sub("", line).strip()
+        for line in tree.splitlines()
+        if ("AXStaticText" in line or "AXButton" in line or "AXGroup" in line)
+        and "sidebar.conversation." not in line
+        and "tab_stop_model_selector" not in line
+    ]
+    digest = hashlib.sha256("\n".join(card_lines).encode("utf-8")).hexdigest()[:16] if card_lines else ""
+    return f"{pid}:{wid}:{scope}:{label}:{digest}"
+
+
+def is_unverified_card_on_cooldown(approver_obj: Any, card_key: str) -> bool:
+    """Return True when the exact card recently returned verified_dismissed=False."""
+    cache = getattr(approver_obj, "_unverified_cooldown_cache", None)
+    ttl = float(getattr(approver_obj.config, "unverified_cooldown_seconds", 0.0))
+    if cache is None or ttl <= 0:
+        return False
+    monotonic_fn = getattr(approver_obj, "_monotonic", time.monotonic)
+    return bool(cache.seen_recently(card_key, ttl_seconds=ttl, now=monotonic_fn()))
+
+
+def record_unverified_card(approver_obj: Any, card_key: str) -> None:
+    """Record a card whose approval click could not be verified as dismissed."""
+    cache = getattr(approver_obj, "_unverified_cooldown_cache", None)
+    ttl = float(getattr(approver_obj.config, "unverified_cooldown_seconds", 0.0))
+    if cache is None or ttl <= 0:
+        return
+    monotonic_fn = getattr(approver_obj, "_monotonic", time.monotonic)
+    cache.record(card_key, now=monotonic_fn())
 
 
 def _click_error_message(clicked: Any) -> str:
@@ -257,7 +304,10 @@ __all__ = [
     "execute_approval",
     "extra_label_kwargs",
     "is_app_frontmost",
+    "is_unverified_card_on_cooldown",
     "match_approval_button",
     "query_window_state",
+    "record_unverified_card",
+    "unverified_card_key",
     "use_local_mode",
 ]
