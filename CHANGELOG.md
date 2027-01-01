@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.17] - 2027-01-01
+
+### Added
+- **Model-Downgrade Protection Guard (`model_guard.py`, `approver.py`, `cli.py`)**: Track conversations observed on high-tier models (`Neon` / `Carbon`) across main-tab and sidebar scans (skipping generic titles such as `New Chat` / `Gemini`), and refuse auto-approval if a conversation unexpectedly downgrades to `Helium` (enabled by default via `guard_model_downgrade` / `--guard-model-downgrade`).
+
+### Fixed
+- **Stale `AXPress` `-25202` Retry & Dismissal Verification (`approver_actions.py`)**: Re-query and retry pressing the exact same approval button once on stale `AXUIElement` errors (`code=-25202` / expired snapshot) while re-checking frontmost and model-downgrade guards, avoid stringifying `None` when a backend returns `{"refused": True}`, and retry dismissal verification once when a card is still animating out.
+- **App Grant-Access Card Support & Resolved-History Ignore (`card_patterns.py`, `card_local_matcher.py`)**: Support local app grant-access confirmation cards (Simplified/Traditional Chinese & English) with invisible bidi/zero-width control stripping, ignore historical `· 允许/Allow/Deny` resolved `AXStaticText` lines so old history never spoofs local context, and surface warnings on candidate rejections.
+- **Multi-Window & AX IPC Hardening (`approver_scanner.py`, `ax_ffi.py`, `ax_traversal.py`, `cli_watch.py`)**: Distinguish `secondary_window_unavailable` from total window stalls when the primary window is readable, enforce finite window width bounds, cut redundant AX IPC calls with bounded `AXUIElementSetMessagingTimeout`, and cap default `watch` stall backoff at `15.0s`.
+
+### Changed
+- **Fine-Grained Modularization (`src/gemini_auto_approver/`)**: Split all `> 350L` modules into 26 cohesive, single-responsibility files all `<= 330L` (`model_guard.py`, `approver_queries.py`, `approver_scanner.py`, `card_labels.py`, `card_selector.py`, `card_local_matcher.py`, `ax_query_filter.py`, `macos_ax_runtime.py`, `cli_parser.py`, `cli_watch.py`) with zero circular imports and 100% preserved public, CLI, and monkeypatch contracts.
+
 ## [0.1.16] - 2026-12-26
 
 ### Fixed

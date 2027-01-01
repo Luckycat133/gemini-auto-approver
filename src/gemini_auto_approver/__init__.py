@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.16"
+__version__ = "0.1.17"
 
 from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver import (
