@@ -2,54 +2,7 @@
 
 from __future__ import annotations
 
-CHROME_OR_MODEL_LABELS = frozenset(
-    {
-        "auto",
-        "自动",
-        "自動",
-        "hydrogen",
-        "helium",
-        "neon",
-        "carbon",
-        "argon",
-        "flash",
-        "pro",
-        "fast",
-        "thinking",
-        "lite",
-        "flash-lite",
-        "flash lite",
-        "gemini",
-        "gemini 4",
-        "4 hydrogen",
-        "4 helium",
-        "4 neon",
-        "4 carbon",
-        "4 argon",
-        "日常帮助",
-        "日常幫助",
-        "氦",
-        "更深入的分析",
-        "代码和复杂工作",
-        "代碼和複雜工作",
-        "快速",
-        "思考",
-        "使用麦克风",
-        "共享屏幕",
-        "文件夹",
-        "附加",
-        "发起新对话",
-        "搜索",
-        "更多操作",
-        "远程浏览器",
-        "滚动至底部",
-        "已完成",
-        "good response",
-        "bad response",
-        "copy response",
-        "more actions",
-    }
-)
+from .card_chrome_labels import _MODEL_TIER_MAP, CHROME_OR_MODEL_LABELS
 
 DENY_LABELS = frozenset(
     {
@@ -278,16 +231,6 @@ ALWAYS_ALLOW = frozenset(
 )
 
 AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
-
-_MODEL_TIER_MAP: dict[str, str] = {
-    "neon": "neon",
-    "carbon": "carbon",
-    "helium": "helium",
-    "auto": "auto",
-    "自动": "auto",
-    "自動": "auto",
-    "氦": "helium",
-}
 
 __all__ = [
     "AFFIRM_PRIORITY",

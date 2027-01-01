@@ -22,6 +22,7 @@ from .ax_query_filter import (
     _format_button_line,
     _format_question_widget_line,
     _format_static_text_line,
+    _is_delete_group_label,
     _should_skip_outline,
 )
 
@@ -241,9 +242,7 @@ class AXTreeTraverser:
                             if children_ref:
                                 group_label = self.card_group_label(cur, children_ref=children_ref)
                         safe_group = group_label.replace("(", "[").replace(")", "]")
-                        if group_label and (
-                            "删除" in group_label or "刪除" in group_label or "delete" in group_label.casefold()
-                        ):
+                        if _is_delete_group_label(group_label):
                             row_idx += 1
                             append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
                         if group_label:

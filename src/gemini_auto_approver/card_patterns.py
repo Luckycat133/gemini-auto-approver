@@ -18,106 +18,38 @@ from .card_labels import (
     EXTENDED_ALLOW,
     SKIP_LABELS,
 )
-
-LOCAL_MACHINE_CARD_RE = re.compile(
-    r"on your (?:machine|computer|device|mac)\b|"
-    r"on this (?:machine|computer|device|mac)\b|"
-    r"(?:take actions )?in this app\b|"
-    r"allow access to (?:the following )?(?:folder|directory|files?)\b|"
-    r"grant access to\b|"
-    r"flagged as potentially unsafe|"
-    r"review actions and information|"
-    r"在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上|在本地|"
-    r"在此应用上(?:执行操作)?|允许访问以下文件夹|"
-    r"(?:要)?授予(?:[对對][^\n]{0,120}?)?的(?:访问|存取)(?:权限|權限)|"
-    r"请审核(?:你|您)认为可能敏感的操作|标记为可能不安全",
-    re.IGNORECASE,
+from .card_regexes import (
+    _CONFIRM_SHORTCUT_RE,
+    _CUSTOM_ACTIONS_RE,
+    _ESCAPE_SHORTCUT_RE,
+    _MODEL_SELECTOR_LINE_RE,
+    _PARENS_LABEL_RE,
+    _TRAILING_SHORTCUT_HINT_RE,
+    _ZERO_WIDTH_CONTROL_RE,
+    ALL_BUTTONS_CHAT_QUERY,
+    ALL_BUTTONS_QUERY,
+    APPROVAL_QUERY,
+    AX_BUTTON_LINE_RE,
+    AX_DELETE_GROUP_RE,
+    AX_DISABLED_RE,
+    AX_GROUP_HEADER_RE,
+    AX_PRESS_ACTION_RE,
+    AX_SHORTCUT_SUFFIX_RE,
+    AX_SIDEBAR_CONV_RE,
+    AX_WINDOW_TITLE_RE,
+    COMBINED_QUERY,
+    DESTRUCTIVE_ACTION_RE,
+    DESTRUCTIVE_CARD_CONTEXT_RE,
+    EXCLUDED_BUTTON_ID_RE,
+    EXCLUDED_BUTTON_LABEL_RE,
+    LOCAL_CARD_QUERY,
+    LOCAL_GROUP_HEADER_RE,
+    LOCAL_MACHINE_CARD_RE,
+    LOCAL_QUERY_TERMS,
+    NEEDS_ATTENTION_RE,
+    NON_CARD_GROUP_RE,
+    QUESTION_WIDGET_RE,
 )
-AX_BUTTON_LINE_RE = re.compile(
-    r'^\s*-\s*\[(\d+)\]\s+AXButton\s+(?:"([^"]+)"|\(([^)]+)\))',
-)
-AX_PRESS_ACTION_RE = re.compile(
-    r"(?:\bactions=(?:\[[^\]]*\bpress\b|press\b)|\[(?:[^\[\]]*[\s,])?press(?:[\s,][^\[\]]*)?\]\s*$)",
-)
-AX_SHORTCUT_SUFFIX_RE = re.compile(
-    r"[，,]\s*(?:键盘快捷键为|keyboard shortcut).*$",
-    re.IGNORECASE,
-)
-_TRAILING_SHORTCUT_HINT_RE = re.compile(
-    r"(?:\s*\(\s*(?:esc|⎋|escape|⌘\s*[↩↵⏎⌅]|cmd\s*\+\s*(?:return|enter)|command\s*\+\s*(?:return|enter)|ctrl\s*\+\s*(?:return|enter)|return|enter)\s*\)"
-    r"|\s+(?:esc|⎋|escape|⌘\s*[↩↵⏎⌅]|cmd\s*\+\s*(?:return|enter)|command\s*\+\s*(?:return|enter)|ctrl\s*\+\s*(?:return|enter)|return|enter))\s*$",
-    re.IGNORECASE,
-)
-_ESCAPE_SHORTCUT_RE = re.compile(r"(?:^|[\s(])(?:esc|⎋|escape)(?:$|[\s)\]])", re.IGNORECASE)
-_CONFIRM_SHORTCUT_RE = re.compile(
-    r"(?:⌘\s*[↩↵⏎⌅]|(?:cmd|command|ctrl)\s*\+\s*(?:return|enter))",
-    re.IGNORECASE,
-)
-AX_DELETE_GROUP_RE = re.compile(r'AXGroup\s+[("][^\n]*(?:删除|刪除|delete)', re.IGNORECASE)
-AX_GROUP_HEADER_RE = re.compile(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")')
-AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE)
-DESTRUCTIVE_ACTION_RE = re.compile(
-    r"\b(?:delete|destroy|wipe|erase|purge|revoke|uninstall|format)\b|永久删除|彻底删除|清空|销毁|删库|强制推送",
-    re.IGNORECASE,
-)
-DESTRUCTIVE_CARD_CONTEXT_RE = re.compile(
-    r"(?:\brm\s+-[a-z]*r[a-z]*f|\bgit\s+push\s+[^\n]*--force(?:-with-lease)?\b|\bgit\s+push\s+-f\b"
-    r"|\bgit\s+reset\s+--hard\b|\bsudo\s+|\bmkfs(?:\.[a-z0-9]+)?\b|\bdd\s+if="
-    r"|\bchmod\s+-R\s+777\b|\|\s*(?:sh|bash|zsh)\b|删库|强制推送)",
-    re.IGNORECASE,
-)
-_ZERO_WIDTH_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
-AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"\r\n]+)"', re.MULTILINE)
-AX_SIDEBAR_CONV_RE = re.compile(
-    r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
-)
-NEEDS_ATTENTION_RE = re.compile(
-    r"(?:需要注意|needs attention|注意が必要|주의 필요|attention requise|erfordert aufmerksamkeit|"
-    r"requiere atención|requer atenção|richiede attenzione|требует внимания)",
-    re.IGNORECASE,
-)
-LOCAL_GROUP_HEADER_RE = re.compile(
-    r"^(?:要运行|要允许|要授予|授予对|授予访问|要授予對|授予對|授予存取|运行命令|执行|确认|允许访问|关联文件夹|搜索文件夹|"
-    r"run\b|allow gemini to\b|allow access\b|grant access\b|link folder\b|search folder\b|execute\b|confirm\b)",
-    re.IGNORECASE,
-)
-QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
-EXCLUDED_BUTTON_ID_RE = re.compile(
-    r"\bid=(?:tab_stop_model_selector|model_selector|model_picker|mic_button|"
-    r"remote_browser_button|more_button|sidebar_header_search|sidebar_toggle|"
-    r"sidebar\.taskFilterMenu|sidebar\.conversation\.|chat\.scrollToBottomButton|"
-    r"chat\.turnNavigationScrubber|newNotebookRow|notebooks/|thumb-up|thumb-down|copy-button)",
-    re.IGNORECASE,
-)
-EXCLUDED_BUTTON_LABEL_RE = re.compile(
-    r"(?:选择模型|選擇模型|切换模型|切換模型|select model|choose model|model selector|switch model|change model)",
-    re.IGNORECASE,
-)
-NON_CARD_GROUP_RE = re.compile(
-    r"(?:id=sidebar\.conversation\.|id=tab_stop_model_selector\b|id=mic_button\b|\bAXTextArea\b|\bAXOutline\b)",
-    re.IGNORECASE,
-)
-
-APPROVAL_QUERY = (
-    "在此对话中允许|在此對話中允許|Allow in this conversation|Allow in this chat|允許一次|不允許|拒绝|拒絕|"
-    "tab_stop_允许|tab_stop_取消|tab_stop_不允许|tab_stop_拒绝|"
-    "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
-    "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
-)
-COMBINED_QUERY = f"AXWindow|{APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
-LOCAL_QUERY_TERMS = (
-    "on your|on this|in this app|Allow Gemini|Allow access|grant access|Grant access|"
-    "flagged as potentially unsafe|review actions and information|"
-    "在你|在您|在本机上|在本地|在此应用上|要允许|允许访问|授予对|授予访问|授予對|授予存取|关联文件夹|搜索文件夹|"
-    "请审核|可能敏感的操作|可能不安全|跳过|Skip"
-)
-LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"
-ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
-ALL_BUTTONS_CHAT_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField"
-
-_MODEL_SELECTOR_LINE_RE = re.compile(r"\btab_stop_model_selector\b", re.IGNORECASE)
-_CUSTOM_ACTIONS_RE = re.compile(r"\bcustom_actions=\[([^\]]+)\]", re.IGNORECASE)
-_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+(?:"([^"]+)"|\(([^)]+)\))')
 
 
 def _strip_shortcut_hints(text: str) -> str:

@@ -26,8 +26,13 @@ __all__ = [
 ]
 
 _RESOLVED_CARD_MARKER_RE = re.compile(
-    r"·\s*(?:允许|始终允许|允许一次|不允许|拒绝|取消|允許|始終允許|允許一次|不允許|拒絕"
-    r"|Allow|Always allow|Allow once|Deny|Cancel)[\"']?\s*$",
+    r"·\s*(?:允许|始终允许|允许一次|不允许|拒绝|取消|允許|始終允許|允許一次|不允許|拒絕|"
+    r"Allow|Always allow|Allow once|Deny|Cancel|"
+    r"許可|常に許可|1回のみ許可|許可しない|拒否|キャンセル|"
+    r"허용|항상 허용|한 번만 허용|허용 안 함|거부|취소|"
+    r"Autoriser|Toujours autoriser|Autoriser une fois|Refuser|Annuler|"
+    r"Zulassen|Erlauben|Immer zulassen|Einmal zulassen|Ablehnen|Abbrechen|"
+    r"Permitir|Permitir siempre|Permitir una vez|Rechazar|Cancelar)[\"']?\s*$",
     re.IGNORECASE,
 )
 
