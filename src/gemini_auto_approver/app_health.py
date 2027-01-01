@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import socket
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -79,16 +80,21 @@ def _newest_diagnostic_log(log_dir: Path) -> Path | None:
     if log_dir.is_symlink():
         return None
     try:
-        candidates = [p for p in log_dir.glob("diagnostic*.log") if not p.is_symlink() and p.is_file()]
+        candidates = list(log_dir.glob("diagnostic*.log"))
     except OSError:
         return None
     newest_path: Path | None = None
     newest_mtime = -1.0
     for candidate in candidates:
         try:
-            mtime = candidate.stat().st_mtime
+            if candidate.is_symlink():
+                continue
+            st = candidate.stat()
         except OSError:
             continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        mtime = st.st_mtime
         if newest_path is None or mtime > newest_mtime:
             newest_path = candidate
             newest_mtime = mtime
