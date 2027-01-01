@@ -17,66 +17,19 @@ from .ax_ffi import (
     AXFFIBindings,
     _sanitize_single_line,
 )
-
-_SIDEBAR_QUERY_MARKERS = (
-    "sidebar.conversation.",
-    "需要注意",
-    "needs attention",
-    "axoutline",
-)
-_APPROVAL_QUERY_MARKERS = (
-    "axbutton",
-    "tab_stop_允许",
-    "tab_stop_取消",
-    "tab_stop_不允许",
-    "tab_stop_拒绝",
-    "tab_stop_allow",
-    "tab_stop_cancel",
-    "tab_stop_deny",
-    "allow once",
-    "always allow",
-    "允许一次",
-    "始终允许",
-    "在此对话中允许",
-    "allow in this conversation",
-    "allow in this chat",
-)
-_STRUCTURAL_ONLY_TERMS = frozenset(
-    {
-        "axwindow",
-        "axbutton",
-        "axradiobutton",
-        "axcheckbox",
-        "axtextfield",
-        "axgroup",
-        "axoutline",
-        "sidebar.conversation.",
-        "tab_stop_model_selector",
-        "tab_stop_允许",
-        "tab_stop_取消",
-        "tab_stop_不允许",
-        "tab_stop_拒绝",
-        "tab_stop_allow",
-        "tab_stop_cancel",
-        "tab_stop_deny",
-        "选择模型",
-        "select model",
-    }
+from .ax_query_filter import (
+    _can_skip_static_text_ipc,
+    _format_button_line,
+    _format_question_widget_line,
+    _format_static_text_line,
+    _should_skip_outline,
 )
 
-
-def _should_skip_outline(query_terms: list[str]) -> bool:
-    if not query_terms:
-        return False
-    if any(marker in term for term in query_terms for marker in _SIDEBAR_QUERY_MARKERS):
-        return False
-    return any(marker in term for term in query_terms for marker in _APPROVAL_QUERY_MARKERS)
-
-
-def _can_skip_static_text_ipc(query_terms: list[str]) -> bool:
-    if not query_terms:
-        return False
-    return all(term in _STRUCTURAL_ONLY_TERMS for term in query_terms)
+__all__ = [
+    "AXTreeTraverser",
+    "_can_skip_static_text_ipc",
+    "_should_skip_outline",
+]
 
 
 class AXTreeTraverser:
@@ -109,6 +62,24 @@ class AXTreeTraverser:
         finally:
             self._ffi._release(children_ref)
         return " ".join(parts)
+
+    def _group_has_direct_button(self, child: int) -> bool:
+        sub_ref = self._ffi._ax_attr(child, "AXChildren")
+        if not sub_ref:
+            return False
+        try:
+            if not self._ffi._is_cf_array(sub_ref):
+                return False
+            sub_count = self._ffi._array_count(sub_ref)
+            if not (1 <= sub_count <= 6):
+                return False
+            for sidx in range(sub_count):
+                sub = self._ffi._array_item(sub_ref, sidx)
+                if sub and self._ffi._ax_str(sub, "AXRole") == "AXButton":
+                    return True
+            return False
+        finally:
+            self._ffi._release(sub_ref)
 
     def card_group_label(self, elem: int, children_ref: int | None = None) -> str:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
@@ -144,19 +115,8 @@ class AXTreeTraverser:
                     if text:
                         first_text = text[:120]
                 elif crole == "AXGroup" and not has_button:
-                    sub_ref = self._ffi._ax_attr(child, "AXChildren")
-                    if sub_ref:
-                        try:
-                            if self._ffi._is_cf_array(sub_ref):
-                                sub_count = self._ffi._array_count(sub_ref)
-                                if 1 <= sub_count <= 6:
-                                    for sidx in range(sub_count):
-                                        sub = self._ffi._array_item(sub_ref, sidx)
-                                        if sub and self._ffi._ax_str(sub, "AXRole") == "AXButton":
-                                            has_button = True
-                                            break
-                        finally:
-                            self._ffi._release(sub_ref)
+                    if self._group_has_direct_button(child):
+                        has_button = True
         finally:
             if owned_ref:
                 self._ffi._release(children_ref)
@@ -215,8 +175,7 @@ class AXTreeTraverser:
             child_count = self._ffi._array_count(arr_ref)
             if child_count <= 0:
                 return
-            start = 0
-            stop = child_count
+            start, stop = 0, child_count
             if tail_limit is not None and child_count > tail_limit:
                 start = child_count - tail_limit
             elif head_limit is not None and child_count > head_limit:
@@ -245,27 +204,22 @@ class AXTreeTraverser:
                         ident = _sanitize_single_line(self._ffi._ax_str(cur, "AXIdentifier"))
                         if not title and not desc and not in_outline:
                             desc = _sanitize_single_line(self.child_static_text(cur))
-                        label = title or desc
-                        haystack = f"{role} {label} {ident}".casefold()
+                        haystack = f"{role} {title or desc} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
                             enabled = self._ffi._ax_bool(cur, "AXEnabled")
                             pressable = self._ffi._ax_supports_press(cur)
                             row_idx += 1
-                            if title and not ident.startswith("sidebar.conversation."):
-                                safe_title = title.replace('"', "'")
-                                label_part = f'"{safe_title}"'
-                            else:
-                                safe_desc = (desc or title).replace("(", "[").replace(")", "]")
-                                label_part = f"({safe_desc})"
-                            meta_parts: list[str] = []
-                            if ident:
-                                meta_parts.append(f"id={ident}")
-                            if pressable:
-                                meta_parts.append("actions=press")
-                            if enabled is False:
-                                meta_parts.append("disabled=true")
-                            meta = f" [{' '.join(meta_parts)}]" if meta_parts else ""
-                            append_context(groups, f"- [{row_idx}] AXButton {label_part}{meta}")
+                            append_context(
+                                groups,
+                                _format_button_line(
+                                    row_idx,
+                                    title=title,
+                                    desc=desc,
+                                    ident=ident,
+                                    pressable=pressable,
+                                    enabled=enabled,
+                                ),
+                            )
                             if pressable and enabled is not False:
                                 retained_elements[row_idx] = cur
                                 keep_cur = True
@@ -273,11 +227,10 @@ class AXTreeTraverser:
                         label = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXTitle") or self._ffi._ax_str(cur, "AXDescription")
                         )
-                        safe_label = label.replace("(", "[").replace(")", "]")
                         haystack = f"{role} {label}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
                             row_idx += 1
-                            append_context(groups, f"- [{row_idx}] {role} ({safe_label})")
+                            append_context(groups, _format_question_widget_line(row_idx, role, label))
                     elif role == "AXGroup":
                         group_label = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXDescription") or self._ffi._ax_str(cur, "AXTitle")
@@ -287,9 +240,10 @@ class AXTreeTraverser:
                             children_ref = self._ffi._ax_attr(cur, "AXChildren")
                             if children_ref:
                                 group_label = self.card_group_label(cur, children_ref=children_ref)
-                        lowered = group_label.casefold()
                         safe_group = group_label.replace("(", "[").replace(")", "]")
-                        if group_label and ("删除" in group_label or "刪除" in group_label or "delete" in lowered):
+                        if group_label and (
+                            "删除" in group_label or "刪除" in group_label or "delete" in group_label.casefold()
+                        ):
                             row_idx += 1
                             append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
                         if group_label:
@@ -301,8 +255,7 @@ class AXTreeTraverser:
                             or self._ffi._ax_str(cur, "AXDescription")
                         )
                         if text and (not query_terms or any(term in text.casefold() for term in query_terms)):
-                            safe_text = text.replace('"', "'")
-                            append_context(groups, f'- AXStaticText = "{safe_text}"')
+                            append_context(groups, _format_static_text_line(text))
 
                     if role in _SKIP_DESCEND_ROLES:
                         continue

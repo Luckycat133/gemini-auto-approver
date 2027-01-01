@@ -1,10 +1,23 @@
-"""Compiled regexes, label sets, and AX tree parsing/normalization helpers."""
+"""Compiled regexes, query templates, and AX tree parsing/normalization helpers."""
 
 from __future__ import annotations
 
 import os
 import re
 import unicodedata
+
+from .card_labels import (
+    _MODEL_TIER_MAP,
+    AFFIRM_PRIORITY,
+    ALLOW,
+    ALLOW_ONCE,
+    ALWAYS_ALLOW,
+    CHROME_OR_MODEL_LABELS,
+    CONVERSATION_ALLOW,
+    DENY_LABELS,
+    EXTENDED_ALLOW,
+    SKIP_LABELS,
+)
 
 LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|"
@@ -80,54 +93,6 @@ EXCLUDED_BUTTON_LABEL_RE = re.compile(
     r"(?:选择模型|選擇模型|切换模型|切換模型|select model|choose model|model selector|switch model|change model)",
     re.IGNORECASE,
 )
-CHROME_OR_MODEL_LABELS = frozenset(
-    {
-        "auto",
-        "自动",
-        "自動",
-        "hydrogen",
-        "helium",
-        "neon",
-        "carbon",
-        "argon",
-        "flash",
-        "pro",
-        "fast",
-        "thinking",
-        "lite",
-        "flash-lite",
-        "flash lite",
-        "gemini",
-        "gemini 4",
-        "4 hydrogen",
-        "4 helium",
-        "4 neon",
-        "4 carbon",
-        "4 argon",
-        "日常帮助",
-        "日常幫助",
-        "氦",
-        "更深入的分析",
-        "代码和复杂工作",
-        "代碼和複雜工作",
-        "快速",
-        "思考",
-        "使用麦克风",
-        "共享屏幕",
-        "文件夹",
-        "附加",
-        "发起新对话",
-        "搜索",
-        "更多操作",
-        "远程浏览器",
-        "滚动至底部",
-        "已完成",
-        "good response",
-        "bad response",
-        "copy response",
-        "more actions",
-    }
-)
 NON_CARD_GROUP_RE = re.compile(
     r"(?:id=sidebar\.conversation\.|id=tab_stop_model_selector\b|id=mic_button\b|\bAXTextArea\b|\bAXOutline\b)",
     re.IGNORECASE,
@@ -150,226 +115,9 @@ LOCAL_CARD_QUERY = f"{COMBINED_QUERY}|{LOCAL_QUERY_TERMS}"
 ALL_BUTTONS_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField|sidebar.conversation."
 ALL_BUTTONS_CHAT_QUERY = "AXWindow|AXButton|AXRadioButton|AXCheckBox|AXTextField"
 
-DENY_LABELS = frozenset(
-    {
-        "取消",
-        "不允许",
-        "拒绝",
-        "不允許",
-        "拒絕",
-        "cancel",
-        "deny",
-        "don't allow",
-        "do not allow",
-        "decline",
-        "reject",
-        "キャンセル",
-        "許可しない",
-        "拒否",
-        "취소",
-        "허용 안 함",
-        "거부",
-        "annuler",
-        "refuser",
-        "ne pas autoriser",
-        "abbrechen",
-        "ablehnen",
-        "nicht zulassen",
-        "cancelar",
-        "rechazar",
-        "no permitir",
-        "recusar",
-        "não permitir",
-        "annulla",
-        "rifiuta",
-        "non consentire",
-        "отмена",
-        "отклонить",
-        "запретить",
-        "batal",
-        "tolak",
-        "hủy",
-        "từ chối",
-        "ยกเลิก",
-        "ปฏิเสธ",
-        "إلغاء",
-        "رفض",
-        "iptal",
-        "reddet",
-        "annuleren",
-        "weigeren",
-        "anuluj",
-        "odrzuć",
-        "avbryt",
-        "neka",
-    }
-)
-SKIP_LABELS = frozenset(
-    {
-        "跳过",
-        "略過",
-        "skip",
-        "スキップ",
-        "건너뛰기",
-        "ignorer",
-        "überspringen",
-        "omitir",
-        "pular",
-        "salta",
-        "пропустить",
-    }
-)
-CONVERSATION_ALLOW = frozenset(
-    {
-        "在此对话中允许",
-        "在此對話中允許",
-        "在此聊天中允许",
-        "在此聊天中允許",
-        "allow in this conversation",
-        "allow in this chat",
-        "この会話で許可",
-        "このチャットで許可",
-        "이 대화에서 허용",
-        "이 채팅에서 허용",
-        "autoriser dans cette conversation",
-        "autoriser dans ce chat",
-        "in dieser unterhaltung zulassen",
-        "in diesem chat zulassen",
-        "permitir en esta conversación",
-        "permitir en este chat",
-        "permitir nesta conversa",
-        "consenti in questa conversazione",
-        "разрешить в этом чате",
-        "разрешить в этом разговоре",
-    }
-)
-ALLOW_ONCE = frozenset(
-    {
-        "允许一次",
-        "允許一次",
-        "仅此一次",
-        "僅此一次",
-        "allow once",
-        "just once",
-        "1回のみ許可",
-        "今回のみ許可",
-        "한 번만 허용",
-        "이번만 허용",
-        "autoriser une fois",
-        "einmal zulassen",
-        "einmal erlauben",
-        "permitir una vez",
-        "consenti una volta",
-        "разрешить один раз",
-    }
-)
-ALLOW = frozenset(
-    {
-        "允许",
-        "允許",
-        "allow",
-        "許可",
-        "허용",
-        "autoriser",
-        "zulassen",
-        "erlauben",
-        "permitir",
-        "consenti",
-        "разрешить",
-    }
-)
-EXTENDED_ALLOW = frozenset(
-    {
-        "批准",
-        "核准",
-        "确认",
-        "確認",
-        "确定",
-        "確定",
-        "继续",
-        "繼續",
-        "运行",
-        "運行",
-        "执行",
-        "執行",
-        "发送",
-        "發送",
-        "同意",
-        "接受",
-        "approve",
-        "confirm",
-        "continue",
-        "run",
-        "execute",
-        "send",
-        "accept",
-        "ok",
-        "proceed",
-        "grant",
-        "承認",
-        "続行",
-        "実行",
-        "送信",
-        "承諾",
-        "승인",
-        "확인",
-        "계속",
-        "실행",
-        "보내기",
-        "동의",
-        "수락",
-        "approuver",
-        "confirmer",
-        "continuer",
-        "exécuter",
-        "envoyer",
-        "accepter",
-        "genehmigen",
-        "bestätigen",
-        "fortfahren",
-        "ausführen",
-        "senden",
-        "akzeptieren",
-        "aprobar",
-        "confirmar",
-        "continuar",
-        "ejecutar",
-        "enviar",
-        "aceptar",
-        "aprovar",
-        "executar",
-        "aceitar",
-        "approva",
-        "conferma",
-        "continua",
-        "esegui",
-        "invia",
-        "accetta",
-        "одобрить",
-        "подтвердить",
-        "продолжить",
-        "выполнить",
-        "отправить",
-        "принять",
-    }
-)
-ALWAYS_ALLOW = frozenset(
-    {
-        "始终允许",
-        "一律允許",
-        "總是允許",
-        "always allow",
-        "常に許可",
-        "항상 허용",
-        "toujours autoriser",
-        "immer zulassen",
-        "immer erlauben",
-        "permitir siempre",
-        "consenti sempre",
-        "всегда разрешать",
-    }
-)
-AFFIRM_PRIORITY = (ALWAYS_ALLOW, ALLOW, ALLOW_ONCE)
+_MODEL_SELECTOR_LINE_RE = re.compile(r"\btab_stop_model_selector\b", re.IGNORECASE)
+_CUSTOM_ACTIONS_RE = re.compile(r"\bcustom_actions=\[([^\]]+)\]", re.IGNORECASE)
+_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+(?:"([^"]+)"|\(([^)]+)\))')
 
 
 def _strip_shortcut_hints(text: str) -> str:
@@ -480,21 +228,6 @@ def current_conversation_id(tree_markdown: str) -> str | None:
     return matches[0]
 
 
-_MODEL_TIER_MAP: dict[str, str] = {
-    "neon": "neon",
-    "carbon": "carbon",
-    "helium": "helium",
-    "auto": "auto",
-    "自动": "auto",
-    "自動": "auto",
-    "氦": "helium",
-}
-
-_MODEL_SELECTOR_LINE_RE = re.compile(r"\btab_stop_model_selector\b", re.IGNORECASE)
-_CUSTOM_ACTIONS_RE = re.compile(r'\bcustom_actions=\[([^\]]+)\]', re.IGNORECASE)
-_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+(?:"([^"]+)"|\(([^)]+)\))')
-
-
 def _normalize_model_tier(raw: str | None) -> str | None:
     if not raw:
         return None
@@ -528,3 +261,57 @@ def extract_selected_model(tree_markdown: str) -> str | None:
             if tier is not None:
                 return tier
     return None
+
+
+__all__ = [
+    "AFFIRM_PRIORITY",
+    "ALL_BUTTONS_CHAT_QUERY",
+    "ALL_BUTTONS_QUERY",
+    "ALLOW",
+    "ALLOW_ONCE",
+    "ALWAYS_ALLOW",
+    "APPROVAL_QUERY",
+    "AX_BUTTON_LINE_RE",
+    "AX_DELETE_GROUP_RE",
+    "AX_DISABLED_RE",
+    "AX_GROUP_HEADER_RE",
+    "AX_PRESS_ACTION_RE",
+    "AX_SHORTCUT_SUFFIX_RE",
+    "AX_SIDEBAR_CONV_RE",
+    "AX_WINDOW_TITLE_RE",
+    "CHROME_OR_MODEL_LABELS",
+    "COMBINED_QUERY",
+    "CONVERSATION_ALLOW",
+    "DENY_LABELS",
+    "DESTRUCTIVE_ACTION_RE",
+    "DESTRUCTIVE_CARD_CONTEXT_RE",
+    "EXCLUDED_BUTTON_ID_RE",
+    "EXCLUDED_BUTTON_LABEL_RE",
+    "EXTENDED_ALLOW",
+    "LOCAL_CARD_QUERY",
+    "LOCAL_GROUP_HEADER_RE",
+    "LOCAL_MACHINE_CARD_RE",
+    "LOCAL_QUERY_TERMS",
+    "NEEDS_ATTENTION_RE",
+    "NON_CARD_GROUP_RE",
+    "QUESTION_WIDGET_RE",
+    "SKIP_LABELS",
+    "_CONFIRM_SHORTCUT_RE",
+    "_ESCAPE_SHORTCUT_RE",
+    "_MODEL_TIER_MAP",
+    "_TRAILING_SHORTCUT_HINT_RE",
+    "_ZERO_WIDTH_CONTROL_RE",
+    "_normalize_model_tier",
+    "_parse_button_entries",
+    "_strip_shortcut_hints",
+    "current_conversation_id",
+    "extract_selected_model",
+    "extract_window_conversation_title",
+    "is_excluded_approval_button",
+    "normalize_label",
+    "normalize_label_set",
+    "parse_ax_buttons",
+    "parse_sidebar_conversations",
+    "prefer_conversation_allow_enabled",
+    "sidebar_title_matches",
+]
