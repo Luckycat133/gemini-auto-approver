@@ -82,12 +82,17 @@ def _newest_diagnostic_log(log_dir: Path) -> Path | None:
         candidates = [p for p in log_dir.glob("diagnostic*.log") if not p.is_symlink() and p.is_file()]
     except OSError:
         return None
-    if not candidates:
-        return None
-    try:
-        return max(candidates, key=lambda p: p.stat().st_mtime)
-    except OSError:
-        return None
+    newest_path: Path | None = None
+    newest_mtime = -1.0
+    for candidate in candidates:
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if newest_path is None or mtime > newest_mtime:
+            newest_path = candidate
+            newest_mtime = mtime
+    return newest_path
 
 
 def default_network_online(host: str = "gemini.google.com", port: int = 443, timeout: float = 3.0) -> bool:

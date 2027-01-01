@@ -342,7 +342,7 @@ def find_local_approval_button(
         return None
     lines = tree_markdown.splitlines()
     groups: dict[str, list[str]] = {}
-    leaf_groups: list[str] = []
+    leaf_groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = []
     for index, line in enumerate(lines):
         match = AX_GROUP_HEADER_RE.search(line)
         if match is None:
@@ -355,21 +355,21 @@ def find_local_approval_button(
         chunk = "\n".join(lines[index:end])
         if LOCAL_GROUP_HEADER_RE.search(label):
             groups.setdefault(label, []).append(chunk)
-        elif (
-            not NON_CARD_GROUP_RE.search(chunk)
-            and not any("\n" not in sub and "AXGroup" in sub for sub in lines[index + 1 : end])
-            and (LOCAL_MACHINE_CARD_RE.search(chunk) or _parse_button_entries(chunk))
-            and parse_ax_buttons(chunk)
-        ):
-            leaf_groups.append(chunk)
-    candidate_groups = ["\n".join(chunks) for chunks in groups.values()] + leaf_groups
+        elif not NON_CARD_GROUP_RE.search(chunk) and not any("AXGroup" in sub for sub in lines[index + 1 : end]):
+            leaf_entries = _parse_button_entries(chunk)
+            if leaf_entries:
+                leaf_groups.append((chunk, leaf_entries))
+    candidate_groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = [
+        (merged, _parse_button_entries(merged))
+        for chunks in groups.values()
+        if (merged := "\n".join(chunks))
+    ] + leaf_groups
     found: tuple[str, str] | None = None
-    for group in candidate_groups:
+    for group, group_entries in candidate_groups:
         if DESTRUCTIVE_CARD_CONTEXT_RE.search(group):
             continue
         if skip_questions and is_question_group(group):
             continue
-        group_entries = _parse_button_entries(group)
         has_local_text = any(
             not _is_resolved_historical_line(ln)
             and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", ln))

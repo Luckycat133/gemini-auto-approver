@@ -203,18 +203,19 @@ class MacGeminiApprover:
         window_title: str | None,
         skipped_reasons: list[str],
         has_approval_card: bool = True,
+        selected_model: str | None = None,
     ) -> bool:
         """Return True if approval must be refused due to a Neon/Carbon -> Helium downgrade."""
-        selected_model = extract_selected_model(tree)
-        if selected_model is None:
+        resolved_model = extract_selected_model(tree) if selected_model is None else selected_model
+        if resolved_model is None:
             return False
         keys = self._conversation_keys(chat_id, window_title)
         if not keys:
             return False
-        if selected_model in {"neon", "carbon"}:
-            self._record_high_tier_model(keys, selected_model)
+        if resolved_model in {"neon", "carbon"}:
+            self._record_high_tier_model(keys, resolved_model)
             return False
-        if selected_model == "helium" and getattr(self.config, "guard_model_downgrade", True):
+        if resolved_model == "helium" and getattr(self.config, "guard_model_downgrade", True):
             prev_model = self._previous_high_tier_model(keys)
             if prev_model in {"neon", "carbon"}:
                 if has_approval_card:
@@ -312,6 +313,8 @@ class MacGeminiApprover:
 
             use_local = self._use_local_mode(target_chat_id)
             query = self._build_window_query(include_local=use_local)
+            readable_windows = 0
+            unavailable_windows = 0
 
             for win in windows:
                 if not isinstance(win, dict) or win.get("layer") != 0:
@@ -334,8 +337,9 @@ class MacGeminiApprover:
                 try:
                     snap, tree, truncated = self._query_window(pid, wid, query)
                     if snap is None or tree is None:
-                        result.skipped_reasons.append("window_state_unavailable")
+                        unavailable_windows += 1
                         continue
+                    readable_windows += 1
                     orig_title = extract_window_conversation_title(tree)
                     sidebar_rows = parse_sidebar_conversations(tree)
                     active_chat_id = target_chat_id or current_conversation_id(tree)
@@ -362,6 +366,7 @@ class MacGeminiApprover:
                             window_title=orig_title,
                             skipped_reasons=result.skipped_reasons,
                             has_approval_card=True,
+                            selected_model=selected_model,
                         ):
                             if target_chat_id is not None:
                                 return result
@@ -480,6 +485,9 @@ class MacGeminiApprover:
                 finally:
                     if switched_from:
                         self._restore_sidebar_tab(pid, wid, switched_from)
+            if unavailable_windows > 0:
+                reason = "window_state_unavailable" if readable_windows == 0 else "secondary_window_unavailable"
+                result.skipped_reasons.extend([reason] * unavailable_windows)
         return result
 
     def watch(
@@ -491,7 +499,7 @@ class MacGeminiApprover:
         max_iterations: int | None = None,
         stop_event: threading.Event | None = None,
         on_scan: Callable[[ScanResult], None] | None = None,
-        max_backoff_seconds: float = 90.0,
+        max_backoff_seconds: float = 15.0,
     ) -> int:
         """Continuously poll Gemini.app windows and approve matching cards."""
         poll_interval = max(0.2, float(interval))

@@ -95,7 +95,6 @@ class NativeAXRuntime:
         self._ffi_binding = ffi if ffi is not None else AXFFIBindings()
         self._lock = threading.Lock()
         self._snapshots: OrderedDict[str, dict[int, int]] = OrderedDict()
-        self._traverser = AXTreeTraverser(self._ffi_binding)
 
     @property
     def _ffi(self) -> Any:
@@ -115,11 +114,11 @@ class NativeAXRuntime:
         return self._ffi.is_trusted()
 
     def _ax_child_static_text(self, elem: int) -> str:
-        return self._traverser.child_static_text(elem)
+        return AXTreeTraverser(self._ffi).child_static_text(elem)
 
     def _ax_card_group_label(self, elem: int) -> str:
         """Derive a concise card header from direct children of an unlabeled SwiftUI AXGroup."""
-        return self._traverser.card_group_label(elem)
+        return AXTreeTraverser(self._ffi).card_group_label(elem)
 
     def _find_pids_by_bundle_id(self, bundle_id: str) -> list[int]:
         try:
@@ -130,7 +129,7 @@ class NativeAXRuntime:
                 check=False,
                 timeout=3.0,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return []
         if proc.returncode != 0:
             return []
@@ -153,7 +152,7 @@ class NativeAXRuntime:
                 check=False,
                 timeout=3.0,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return []
         if proc.returncode != 0:
             return []

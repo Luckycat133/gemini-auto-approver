@@ -7,30 +7,22 @@ from gemini_auto_approver.card_patterns import (
     ALLOW_ONCE,
     ALWAYS_ALLOW,
     AX_GROUP_HEADER_RE,
-    CHROME_OR_MODEL_LABELS,
     CONVERSATION_ALLOW,
     DENY_LABELS,
-    EXCLUDED_BUTTON_ID_RE,
-    EXCLUDED_BUTTON_LABEL_RE,
     NON_CARD_GROUP_RE,
     QUESTION_WIDGET_RE,
     SKIP_LABELS,
     _parse_button_entries,
+    is_excluded_approval_button,
     parse_ax_buttons,
 )
 
-
-def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
-    """Return True for Gemini.app chrome or model-selector buttons that must never be clicked as approvals."""
-    if EXCLUDED_BUTTON_ID_RE.search(line):
-        return True
-    if not normalized_label:
-        return True
-    if normalized_label in CHROME_OR_MODEL_LABELS:
-        return True
-    if EXCLUDED_BUTTON_LABEL_RE.search(normalized_label):
-        return True
-    return False
+__all__ = [
+    "_extract_card_groups_with_buttons",
+    "extract_card_groups",
+    "is_excluded_approval_button",
+    "is_question_group",
+]
 
 
 def is_question_group(group_text: str) -> bool:

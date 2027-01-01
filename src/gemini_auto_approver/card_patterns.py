@@ -391,10 +391,21 @@ def normalize_label(raw: str | None) -> str:
     return " ".join(cleaned.casefold().replace("’", "'").split())
 
 
+def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
+    """Return True for Gemini.app chrome or model-selector buttons that must never be clicked as approvals."""
+    if EXCLUDED_BUTTON_ID_RE.search(line):
+        return True
+    if not normalized_label:
+        return True
+    if normalized_label in CHROME_OR_MODEL_LABELS:
+        return True
+    if EXCLUDED_BUTTON_LABEL_RE.search(normalized_label):
+        return True
+    return False
+
+
 def _parse_button_entries(tree_markdown: str) -> list[tuple[int, str, bool, bool]]:
     """Return (row_index, normalized_label, has_escape_shortcut, has_confirm_shortcut) tuples."""
-    from gemini_auto_approver.card_guards import is_excluded_approval_button
-
     if not tree_markdown:
         return []
     entries: list[tuple[int, str, bool, bool]] = []
@@ -481,7 +492,7 @@ _MODEL_TIER_MAP: dict[str, str] = {
 
 _MODEL_SELECTOR_LINE_RE = re.compile(r"\btab_stop_model_selector\b", re.IGNORECASE)
 _CUSTOM_ACTIONS_RE = re.compile(r'\bcustom_actions=\[([^\]]+)\]', re.IGNORECASE)
-_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+\(([^)]+)\)')
+_PARENS_LABEL_RE = re.compile(r'\bAXButton\s+(?:"([^"]+)"|\(([^)]+)\))')
 
 
 def _normalize_model_tier(raw: str | None) -> str | None:
@@ -511,7 +522,8 @@ def extract_selected_model(tree_markdown: str) -> str | None:
                     return tier
         label_match = _PARENS_LABEL_RE.search(line)
         if label_match:
-            prefix = re.split(r"[，,]", label_match.group(1), maxsplit=1)[0]
+            raw_label = label_match.group(1) or label_match.group(2) or ""
+            prefix = re.split(r"[，,]", raw_label, maxsplit=1)[0]
             tier = _normalize_model_tier(prefix)
             if tier is not None:
                 return tier

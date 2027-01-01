@@ -17,6 +17,7 @@ from .card_matcher import (
     LOCAL_MACHINE_CARD_RE,
     LOCAL_QUERY_TERMS,
     current_conversation_id,
+    extract_window_conversation_title,
     find_approval_button,
     find_local_approval_button,
     normalize_label_set,
@@ -161,6 +162,76 @@ def match_approval_button(
     return found
 
 
+def _click_error_message(clicked: Any) -> str:
+    if not isinstance(clicked, dict):
+        return "click_failed"
+    if clicked.get("error"):
+        return str(clicked["error"])
+    if clicked.get("refused"):
+        refused = clicked["refused"]
+        return "refused" if refused is True else str(refused)
+    return "click_failed"
+
+
+def _is_stale_element_error(error_msg: str) -> bool:
+    return "code=-25202" in error_msg or "snapshot or element expired" in error_msg
+
+
+def _retry_stale_click(
+    approver_obj: Any,
+    *,
+    pid: int,
+    wid: int,
+    label: str,
+    chat_id: str | None,
+    window_title: str | None,
+    via_sidebar: bool,
+    require_local: bool,
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """Re-query and retry pressing the exact same button once after a stale AXUIElement error."""
+    frontmost_fn = getattr(approver_obj, "_is_frontmost", None)
+    if via_sidebar:
+        is_front = frontmost_fn(pid) if callable(frontmost_fn) else is_app_frontmost(approver_obj, pid)
+        if is_front:
+            return None, None, None
+    config = approver_obj.config
+    retry_query = build_window_query(
+        config,
+        include_local=require_local,
+        include_sidebar=chat_id is not None,
+    )
+    r_snap, r_tree, r_truncated = query_window_state(approver_obj, pid, wid, retry_query)
+    if r_snap is None or r_tree is None or r_truncated:
+        return None, None, None
+    downgrade_fn = getattr(approver_obj, "_check_model_downgrade", None)
+    if callable(downgrade_fn):
+        r_title = extract_window_conversation_title(r_tree) or window_title
+        if downgrade_fn(
+            r_tree,
+            chat_id=chat_id,
+            window_title=r_title,
+            skipped_reasons=[],
+            has_approval_card=True,
+        ):
+            return None, None, "model_downgraded_to_helium"
+    refound = match_approval_button(
+        approver_obj,
+        r_tree,
+        r_snap,
+        target_chat_id=chat_id if require_local else None,
+        truncated=False,
+        skipped_reasons=[],
+    )
+    if refound is None or refound[1] != label:
+        return None, None, None
+    if via_sidebar:
+        is_front = frontmost_fn(pid) if callable(frontmost_fn) else is_app_frontmost(approver_obj, pid)
+        if is_front:
+            return None, None, None
+    retried = approver_obj.backend.click(refound[0])
+    return refound[0], retried if isinstance(retried, dict) else None, None
+
+
 def execute_approval(
     approver_obj: Any,
     *,
@@ -193,8 +264,35 @@ def execute_approval(
         return action
     clicked = approver_obj.backend.click(token)
     if not isinstance(clicked, dict) or clicked.get("error") or clicked.get("refused"):
-        action.error = str(clicked.get("error") if isinstance(clicked, dict) else "click_failed")
-        return action
+        first_error = _click_error_message(clicked)
+        if _is_stale_element_error(first_error):
+            fresh_token, retried, override_error = _retry_stale_click(
+                approver_obj,
+                pid=pid,
+                wid=wid,
+                label=label,
+                chat_id=chat_id,
+                window_title=window_title,
+                via_sidebar=via_sidebar,
+                require_local=require_local,
+            )
+            if override_error is not None:
+                action.error = override_error
+                return action
+            if (
+                fresh_token is not None
+                and retried is not None
+                and not retried.get("error")
+                and not retried.get("refused")
+            ):
+                action.element_token = fresh_token
+                clicked = retried
+            else:
+                action.error = _click_error_message(retried) if retried is not None else first_error
+                return action
+        else:
+            action.error = first_error
+            return action
     action.clicked = True
     config = approver_obj.config
     if config.verify_dismissal:
@@ -206,21 +304,24 @@ def execute_approval(
             include_sidebar=chat_id is not None,
         )
         v_snap, v_tree, v_truncated = query_window_state(approver_obj, pid, wid, verify_query)
+        used_verify_retry = False
         if v_snap is None or v_tree is None or v_truncated:
+            used_verify_retry = True
             retry_delay = min(0.4, config.verify_delay_seconds) if config.verify_delay_seconds > 0 else 0.0
             if retry_delay > 0:
                 approver_obj._sleep(retry_delay)
             v_snap, v_tree, v_truncated = query_window_state(approver_obj, pid, wid, verify_query)
-        if v_snap is None or v_tree is None or v_truncated:
-            action.verified_dismissed = False
-        elif chat_id is not None and current_conversation_id(v_tree) != chat_id:
-            action.verified_dismissed = False
-        else:
+
+        def _is_dismissed(snap_id: str | None, tree_md: str | None, is_trunc: bool) -> bool:
+            if snap_id is None or tree_md is None or is_trunc:
+                return False
+            if chat_id is not None and current_conversation_id(tree_md) != chat_id:
+                return False
             label_kwargs = extra_label_kwargs(config)
             if require_local:
                 still_present = find_local_approval_button(
-                    v_tree,
-                    v_snap,
+                    tree_md,
+                    snap_id,
                     allow_delete_group=config.allow_delete_group,
                     prefer_conversation_allow=config.prefer_conversation_allow,
                     target_chat_id=chat_id,
@@ -228,15 +329,22 @@ def execute_approval(
                 )
             else:
                 still_present = find_approval_button(
-                    v_tree,
-                    v_snap,
+                    tree_md,
+                    snap_id,
                     allow_delete_group=config.allow_delete_group,
                     prefer_conversation_allow=config.prefer_conversation_allow,
                     **label_kwargs,
                 )
-            action.verified_dismissed = still_present is None and not any(
-                current_label == label for _, current_label in parse_ax_buttons(v_tree)
+            return still_present is None and not any(
+                current_label == label for _, current_label in parse_ax_buttons(tree_md)
             )
+
+        dismissed = _is_dismissed(v_snap, v_tree, v_truncated)
+        if not dismissed and not used_verify_retry and config.verify_delay_seconds > 0:
+            approver_obj._sleep(min(0.4, config.verify_delay_seconds))
+            v_snap, v_tree, v_truncated = query_window_state(approver_obj, pid, wid, verify_query)
+            dismissed = _is_dismissed(v_snap, v_tree, v_truncated)
+        action.verified_dismissed = dismissed
     return action
 
 

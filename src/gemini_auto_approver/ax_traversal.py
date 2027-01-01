@@ -282,7 +282,7 @@ class AXTreeTraverser:
                         group_label = _sanitize_single_line(
                             self._ffi._ax_str(cur, "AXDescription") or self._ffi._ax_str(cur, "AXTitle")
                         )
-                        if not group_label and not in_outline and role not in _SKIP_DESCEND_ROLES:
+                        if not group_label and not in_outline:
                             fetched_children = True
                             children_ref = self._ffi._ax_attr(cur, "AXChildren")
                             if children_ref:
