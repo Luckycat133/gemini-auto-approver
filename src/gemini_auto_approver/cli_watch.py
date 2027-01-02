@@ -161,6 +161,7 @@ def _run_watch_command(
     approver.watch(
         interval=interval,
         max_backoff_seconds=max_backoff_seconds,
+        active_interval=min(interval, 0.35),
         dry_run=app_config.dry_run,
         target_chat_id=args.chat_id,
         on_scan=_emit,

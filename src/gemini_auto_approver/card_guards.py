@@ -16,18 +16,20 @@ from gemini_auto_approver.card_patterns import (
     NON_CARD_GROUP_RE,
     QUESTION_WIDGET_RE,
     SKIP_LABELS,
-    _parse_button_entries,
+    _parse_button_line,
     is_excluded_approval_button,
     parse_ax_buttons,
 )
 
 TERMINAL_CARD_REASON_CLOSED_MANDATE = "closed_mandate_card"
 TERMINAL_CARD_REASON_ENTERPRISE_DENIED_EECC = "enterprise_denied_eecc"
+_CORE_ALLOW_LABELS = ALWAYS_ALLOW | CONVERSATION_ALLOW | ALLOW | ALLOW_ONCE
 
 __all__ = [
     "TERMINAL_CARD_REASON_CLOSED_MANDATE",
     "TERMINAL_CARD_REASON_ENTERPRISE_DENIED_EECC",
     "_extract_card_groups_with_buttons",
+    "_is_question_group_entries",
     "classify_terminal_card_payload",
     "classify_terminal_non_approvable_card",
     "extract_card_groups",
@@ -40,9 +42,9 @@ def classify_terminal_non_approvable_card(text: str) -> str | None:
     """Classify non-approvable terminal card markers (closed mandate or enterprise EECC denial)."""
     if not text:
         return None
-    if ENTERPRISE_DENIED_EECC_RE.search(text):
+    if ("eecc" in text or "Eecc" in text or "EECC" in text) and ENTERPRISE_DENIED_EECC_RE.search(text):
         return TERMINAL_CARD_REASON_ENTERPRISE_DENIED_EECC
-    if CLOSED_MANDATE_CARD_RE.search(text):
+    if ("Mandate" in text or "mandate" in text or "MANDATE" in text) and CLOSED_MANDATE_CARD_RE.search(text):
         return TERMINAL_CARD_REASON_CLOSED_MANDATE
     return None
 
@@ -78,50 +80,87 @@ def classify_terminal_card_payload(payload: Any, *, _depth: int = 0) -> str | No
     return None
 
 
-def is_question_group(group_text: str) -> bool:
-    """Return True when an AXGroup looks like a user-question / clarification card."""
-    if QUESTION_WIDGET_RE.search(group_text):
+def _is_question_group_entries(group_text: str, entries: list[tuple[int, str, bool, bool]]) -> bool:
+    """Fast question-card check reusing pre-parsed button entries."""
+    if (
+        "AXRadioButton" in group_text or "AXCheckBox" in group_text or "AXTextField" in group_text
+    ) and QUESTION_WIDGET_RE.search(group_text):
         return True
-    buttons = parse_ax_buttons(group_text)
-    if any(label in SKIP_LABELS for _, label in buttons) and not any(label in DENY_LABELS for _, label in buttons):
-        core_allow = ALWAYS_ALLOW | CONVERSATION_ALLOW | ALLOW | ALLOW_ONCE
-        if len(buttons) == 2 and any(label in core_allow for _, label in buttons):
+    has_skip = False
+    has_deny = False
+    has_core_allow = False
+    for _, label, _, _ in entries:
+        if label in DENY_LABELS:
+            has_deny = True
+            break
+        if label in SKIP_LABELS:
+            has_skip = True
+        elif label in _CORE_ALLOW_LABELS:
+            has_core_allow = True
+    if has_skip and not has_deny:
+        if len(entries) == 2 and has_core_allow:
             return False
         return True
     return False
 
 
-def _extract_card_groups_with_buttons(tree_markdown: str) -> list[tuple[str, list[tuple[int, str, bool, bool]]]]:
+def is_question_group(group_text: str) -> bool:
+    """Return True when an AXGroup looks like a user-question / clarification card."""
+    if (
+        "AXRadioButton" in group_text or "AXCheckBox" in group_text or "AXTextField" in group_text
+    ) and QUESTION_WIDGET_RE.search(group_text):
+        return True
+    buttons = parse_ax_buttons(group_text)
+    if any(label in SKIP_LABELS for _, label in buttons) and not any(label in DENY_LABELS for _, label in buttons):
+        if len(buttons) == 2 and any(label in _CORE_ALLOW_LABELS for _, label in buttons):
+            return False
+        return True
+    return False
+
+
+def _extract_card_groups_with_buttons(
+    tree_markdown: str,
+    *,
+    lines: list[str] | None = None,
+    parsed_lines: list[tuple[int, str, bool, bool] | None] | None = None,
+) -> list[tuple[str, list[tuple[int, str, bool, bool]]]]:
     """Return (AXGroup subtree, parsed buttons) pairs excluding window/composer chrome."""
-    lines = tree_markdown.splitlines()
+    if "AXGroup" not in tree_markdown or "AXButton" not in tree_markdown or "press" not in tree_markdown:
+        return []
+    if lines is None:
+        lines = tree_markdown.splitlines()
+    if parsed_lines is None:
+        parsed_lines = [_parse_button_line(line) for line in lines]
+        if not any(parsed_lines):
+            return []
+    indents = [len(line) - len(line.lstrip()) for line in lines]
     groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = []
-    named_chunks: dict[str, list[str]] = {}
+    named_chunks: dict[str, list[tuple[str, list[tuple[int, str, bool, bool]]]]] = {}
+    n_lines = len(lines)
     for index, line in enumerate(lines):
         if "AXGroup" not in line:
             continue
-        indent = len(line) - len(line.lstrip())
+        indent = indents[index]
         end = index + 1
-        while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+        while end < n_lines and indents[end] > indent:
             end += 1
+        entries = [entry for entry in parsed_lines[index:end] if entry is not None]
+        if not entries:
+            continue
         chunk = "\n".join(lines[index:end])
         if NON_CARD_GROUP_RE.search(chunk):
-            continue
-        entries = _parse_button_entries(chunk)
-        if not entries:
             continue
         groups.append((chunk, entries))
         match = AX_GROUP_HEADER_RE.search(line)
         if match is not None:
             label = match.group(1)[1:-1].strip()
             if label:
-                named_chunks.setdefault(label, []).append(chunk)
-    # Filtered AX trees can emit sibling buttons under repeated ancestor AXGroup lines;
-    # include merged named groups so multi-button cards split across chunks still match.
-    for chunks in named_chunks.values():
-        if len(chunks) > 1:
-            merged = "\n".join(chunks)
+                named_chunks.setdefault(label, []).append((chunk, entries))
+    for items in named_chunks.values():
+        if len(items) > 1:
+            merged = "\n".join(chunk for chunk, _ in items)
             if not NON_CARD_GROUP_RE.search(merged):
-                merged_entries = _parse_button_entries(merged)
+                merged_entries = [entry for _, ents in items for entry in ents]
                 if merged_entries:
                     groups.append((merged, merged_entries))
     return groups

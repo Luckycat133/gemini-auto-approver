@@ -15,14 +15,17 @@ from .ax_ffi import (
     _QUESTION_WIDGET_ROLES,
     _SKIP_DESCEND_ROLES,
     AXFFIBindings,
+    _LiveScanFFICache,
     _sanitize_single_line,
 )
 from .ax_query_filter import (
     _can_skip_static_text_ipc,
+    _compile_query_pattern,
     _format_button_line,
     _format_question_widget_line,
     _format_static_text_line,
     _is_delete_group_label,
+    _is_prunable_chrome_button_id,
     _should_skip_outline,
     _sidebar_row_needs_press_probe,
     derive_card_group_label,
@@ -64,12 +67,14 @@ class AXTreeTraverser:
         timeout_ms: int = _DEFAULT_TIMEOUT_MS,
         store_snapshot: Callable[[dict[int, int]], str],
     ) -> dict[str, Any]:
-        query_terms = [term.strip().casefold() for term in query.split("|") if term.strip()]
+        ffi = _LiveScanFFICache(self._ffi)
+        query_terms, query_re = _compile_query_pattern(query)
         skip_outline = _should_skip_outline(query_terms)
         skip_static_text_ipc = _can_skip_static_text_ipc(query_terms)
         deadline = time.monotonic() + max(0.5, timeout_ms / 1000.0)
 
         retained_elements: dict[int, int] = {}
+        prunable_chrome_groups: set[int] = set()
         stack: list[tuple[int, tuple[str, ...], str, int, bool, str | None, str | None]] = [
             (root, (), "", 0, False, None, None)
         ]
@@ -106,9 +111,9 @@ class AXTreeTraverser:
             if depth >= _MAX_AX_DEPTH:
                 depth_capped = True
                 return
-            if not self._ffi._is_cf_array(arr_ref):
+            if not ffi._is_cf_array(arr_ref):
                 return
-            child_count = self._ffi._array_count(arr_ref)
+            child_count = ffi._array_count(arr_ref)
             if child_count <= 0:
                 return
             start, stop = 0, child_count
@@ -118,15 +123,15 @@ class AXTreeTraverser:
                 stop = head_limit
             indices = range(stop - 1, start - 1, -1) if reverse else range(start, stop)
             for cidx in indices:
-                child = self._ffi._array_item(arr_ref, cidx)
+                child = ffi._array_item(arr_ref, cidx)
                 if child:
-                    self._ffi._retain(child)
+                    ffi._retain(child)
                     cached = prefetched.get(cidx) if prefetched else None
                     c_role, c_text = cached if cached is not None else (None, None)
                     stack.append((child, groups, parent_role, depth + 1, in_outline, c_role, c_text))
 
         try:
-            win_title = _sanitize_single_line(self._ffi._ax_str(root, "AXTitle")).replace('"', "'")
+            win_title = _sanitize_single_line(ffi._ax_str(root, "AXTitle")).replace('"', "'")
             active_title = win_title[len("Gemini - ") :].strip() if win_title.startswith("Gemini - ") else win_title
             lines.append(f'- [0] AXWindow "{win_title}"')
             while stack and visited < element_cap and time.monotonic() < deadline:
@@ -137,16 +142,24 @@ class AXTreeTraverser:
                 fetched_children = False
                 prefetched_children: dict[int, tuple[str, str | None]] | None = None
                 try:
-                    role = cached_role if cached_role is not None else self._ffi._ax_str(cur, "AXRole")
+                    role = cached_role if cached_role is not None else ffi._ax_str(cur, "AXRole")
                     if role == "AXButton":
-                        title = _sanitize_single_line(self._ffi._ax_str(cur, "AXTitle"))
-                        desc = _sanitize_single_line(self._ffi._ax_str(cur, "AXDescription"))
-                        ident = _sanitize_single_line(self._ffi._ax_str(cur, "AXIdentifier"))
-                        if not title and not desc and not in_outline:
-                            desc = _sanitize_single_line(self.child_static_text(cur))
+                        ident = _sanitize_single_line(ffi._ax_str(cur, "AXIdentifier"))
+                        if query_re is not None:
+                            if in_outline and not ident.startswith("sidebar.conversation."):
+                                continue
+                            if not in_outline and _is_prunable_chrome_button_id(ident):
+                                continue
+                        if ident.startswith("sidebar.conversation."):
+                            desc = _sanitize_single_line(ffi._ax_str(cur, "AXDescription"))
+                            title = "" if desc else _sanitize_single_line(ffi._ax_str(cur, "AXTitle"))
+                        else:
+                            title = _sanitize_single_line(ffi._ax_str(cur, "AXTitle"))
+                            desc = "" if title else _sanitize_single_line(ffi._ax_str(cur, "AXDescription"))
+                            if not title and not desc and not in_outline:
+                                desc = _sanitize_single_line(extract_child_static_text(ffi, cur))
                         label = title or desc
-                        haystack = f"{role} {label} {ident}".casefold()
-                        if not query_terms or any(term in haystack for term in query_terms):
+                        if query_re is None or query_re.search(f"{role} {label} {ident}") is not None:
                             skip_press_probe = (
                                 in_outline
                                 and ident.startswith("sidebar.conversation.")
@@ -157,8 +170,8 @@ class AXTreeTraverser:
                                     query_terms=query_terms,
                                 )
                             )
-                            enabled = None if skip_press_probe else self._ffi._ax_bool(cur, "AXEnabled")
-                            pressable = False if skip_press_probe else self._ffi._ax_supports_press(cur)
+                            enabled = None if skip_press_probe else ffi._ax_bool(cur, "AXEnabled")
+                            pressable = False if skip_press_probe else ffi._ax_supports_press(cur)
                             row_idx += 1
                             append_context(
                                 groups,
@@ -170,23 +183,28 @@ class AXTreeTraverser:
                                 retained_elements[row_idx] = cur
                                 keep_cur = True
                     elif role in _QUESTION_WIDGET_ROLES:
-                        label = _sanitize_single_line(
-                            self._ffi._ax_str(cur, "AXTitle") or self._ffi._ax_str(cur, "AXDescription")
-                        )
-                        if not query_terms or any(term in f"{role} {label}".casefold() for term in query_terms):
+                        label = _sanitize_single_line(ffi._ax_str(cur, "AXTitle") or ffi._ax_str(cur, "AXDescription"))
+                        if query_re is None or query_re.search(f"{role} {label}") is not None:
                             row_idx += 1
                             append_context(groups, _format_question_widget_line(row_idx, role, label))
                     elif role == "AXGroup":
+                        if query_re is not None and cur in prunable_chrome_groups:
+                            prunable_chrome_groups.discard(cur)
+                            continue
                         group_label = _sanitize_single_line(
-                            self._ffi._ax_str(cur, "AXDescription") or self._ffi._ax_str(cur, "AXTitle")
+                            ffi._ax_str(cur, "AXDescription") or ffi._ax_str(cur, "AXTitle")
                         )
                         if not group_label and not in_outline:
                             fetched_children = True
-                            children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                            children_ref = ffi._ax_attr(cur, "AXChildren")
                             if children_ref:
                                 prefetched_children = {}
-                                group_label = self.card_group_label(
-                                    cur, children_ref=children_ref, child_cache=prefetched_children
+                                group_label = derive_card_group_label(
+                                    ffi,
+                                    cur,
+                                    children_ref=children_ref,
+                                    child_cache=prefetched_children,
+                                    prunable_groups=prunable_chrome_groups if query_re is not None else None,
                                 )
                         safe_group = group_label.replace("(", "[").replace(")", "]")
                         if _is_delete_group_label(group_label):
@@ -199,12 +217,12 @@ class AXTreeTraverser:
                             cached_text
                             if cached_text is not None
                             else _sanitize_single_line(
-                                self._ffi._ax_str(cur, "AXValue")
-                                or self._ffi._ax_str(cur, "AXTitle")
-                                or self._ffi._ax_str(cur, "AXDescription")
+                                ffi._ax_str(cur, "AXValue")
+                                or ffi._ax_str(cur, "AXTitle")
+                                or ffi._ax_str(cur, "AXDescription")
                             )
                         )
-                        if text and (not query_terms or any(term in text.casefold() for term in query_terms)):
+                        if text and (query_re is None or query_re.search(text) is not None):
                             append_context(groups, _format_static_text_line(text))
 
                     if role in _SKIP_DESCEND_ROLES:
@@ -212,15 +230,15 @@ class AXTreeTraverser:
                     if role == "AXOutline":
                         if skip_outline:
                             continue
-                        vis_ref = self._ffi._ax_attr(cur, "AXVisibleRows")
+                        vis_ref = ffi._ax_attr(cur, "AXVisibleRows")
                         if vis_ref:
                             try:
-                                if self._ffi._is_cf_array(vis_ref) and self._ffi._array_count(vis_ref) > 0:
+                                if ffi._is_cf_array(vis_ref) and ffi._array_count(vis_ref) > 0:
                                     enqueue_array(vis_ref, groups, role, depth, True)
                                     continue
                             finally:
-                                self._ffi._release(vis_ref)
-                        outline_children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                                ffi._release(vis_ref)
+                        outline_children_ref = ffi._ax_attr(cur, "AXChildren")
                         if outline_children_ref:
                             try:
                                 enqueue_array(
@@ -232,11 +250,11 @@ class AXTreeTraverser:
                                     head_limit=_MAX_OUTLINE_FALLBACK_ROWS,
                                 )
                             finally:
-                                self._ffi._release(outline_children_ref)
+                                ffi._release(outline_children_ref)
                         continue
 
                     if not fetched_children and children_ref is None:
-                        children_ref = self._ffi._ax_attr(cur, "AXChildren")
+                        children_ref = ffi._ax_attr(cur, "AXChildren")
                     if children_ref:
                         if role == "AXSplitGroup":
                             enqueue_array(children_ref, groups, role, depth, in_outline, prefetched=prefetched_children)
@@ -262,20 +280,20 @@ class AXTreeTraverser:
                             )
                 finally:
                     if children_ref:
-                        self._ffi._release(children_ref)
+                        ffi._release(children_ref)
                     if not keep_cur:
-                        self._ffi._release(cur)
+                        ffi._release(cur)
         except BaseException:
             for elem in retained_elements.values():
-                self._ffi._release(elem)
+                ffi._release(elem)
             retained_elements.clear()
             while stack:
-                self._ffi._release(stack.pop()[0])
+                ffi._release(stack.pop()[0])
             raise
         finally:
             truncated = bool(stack) or depth_capped
             while stack:
-                self._ffi._release(stack.pop()[0])
+                ffi._release(stack.pop()[0])
 
         snap_id = store_snapshot(retained_elements)
         return {"snapshot_id": snap_id, "tree_markdown": "\n".join(lines), "truncated": truncated}

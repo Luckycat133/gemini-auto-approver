@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import sys
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .approver_state import ApprovalAction, ScanResult
+if TYPE_CHECKING:
+    from .approver_state import ApprovalAction, ScanResult
 
 JSON_SCHEMA_VERSION = 1
 

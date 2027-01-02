@@ -6,9 +6,10 @@ import argparse
 from typing import Any
 
 from . import __version__
-from .approver_state import APP_NAME
-from .cli_config import DEFAULT_CONFIG_PATH
 from .cli_contract import JSON_SCHEMA_VERSION
+
+_DEFAULT_APP_NAME = "Gemini"
+_DEFAULT_CONFIG_HINT = "~/.config/gemini-auto-approver/config.json"
 
 __all__ = [
     "_add_common_scan_args",
@@ -41,9 +42,9 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Accessibility backend (native macOS AXUIElement; 'auto' aliases 'native').",
     )
-    parser.add_argument("--app", default=None, help=f"Target macOS application name (default: {APP_NAME}).")
+    parser.add_argument("--app", default=None, help=f"Target macOS application name (default: {_DEFAULT_APP_NAME}).")
     parser.add_argument("--bundle-id", default=None, help="Optional macOS bundle identifier for process targeting.")
-    parser.add_argument("--config", default=None, help=f"Optional JSON config file (e.g. {DEFAULT_CONFIG_PATH}).")
+    parser.add_argument("--config", default=None, help=f"Optional JSON config file (e.g. {_DEFAULT_CONFIG_HINT}).")
     parser.add_argument("--no-config", action="store_true", help="Ignore GEMINI_AUTO_APPROVER_CONFIG.")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON output.")
 

@@ -220,16 +220,26 @@ class WatchWarningThrottler:
 
 @dataclass
 class StallBackoffTracker:
-    """Tracks consecutive watch stalls and computes exponential sleep intervals."""
+    """Tracks consecutive watch stalls and adaptive active/idle polling intervals."""
 
     poll_interval: float
     backoff_cap: float
+    active_poll_interval: float | None = None
+    active_burst_ticks: int = 2
     consecutive_stalls: int = 0
+    _active_remaining: int = 0
 
     def next_sleep(self, result: ScanResult) -> float:
         is_stall = not result.actions and any(r in STALL_SKIP_REASONS for r in result.skipped_reasons)
         if not is_stall:
             self.consecutive_stalls = 0
+            if self.active_poll_interval is not None:
+                if result.approved_count > 0:
+                    self._active_remaining = max(0, int(self.active_burst_ticks))
+                if self._active_remaining > 0:
+                    self._active_remaining -= 1
+                    return min(self.poll_interval, max(0.1, float(self.active_poll_interval)))
             return self.poll_interval
+        self._active_remaining = 0
         self.consecutive_stalls += 1
         return min(self.backoff_cap, self.poll_interval * (2 ** min(self.consecutive_stalls, 10)))

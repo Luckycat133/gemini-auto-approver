@@ -214,6 +214,7 @@ class MacGeminiApprover:
         stop_event: threading.Event | None = None,
         on_scan: Callable[[ScanResult], None] | None = None,
         max_backoff_seconds: float = 15.0,
+        active_interval: float | None = None,
         before_click: Callable[[ApprovalAction], bool] | None = None,
     ) -> int:
         """Continuously poll Gemini.app windows and approve matching cards."""
@@ -221,6 +222,7 @@ class MacGeminiApprover:
         backoff = StallBackoffTracker(
             poll_interval=poll_interval,
             backoff_cap=max(poll_interval, float(max_backoff_seconds)),
+            active_poll_interval=active_interval,
         )
         total_approved = 0
         iterations = 0

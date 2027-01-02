@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from functools import lru_cache
 
 from .card_labels import (
     _MODEL_TIER_MAP,
@@ -64,18 +65,43 @@ def _strip_shortcut_hints(text: str) -> str:
     return cleaned
 
 
+@lru_cache(maxsize=4096)
+def _normalize_label_cached(raw: str) -> str:
+    if raw.isascii():
+        stripped = raw
+    else:
+        stripped = _ZERO_WIDTH_CONTROL_RE.sub("", unicodedata.normalize("NFKC", raw))
+    cleaned = _strip_shortcut_hints(stripped)
+    if "’" in cleaned:
+        cleaned = cleaned.replace("’", "'")
+    return " ".join(cleaned.casefold().split())
+
+
 def normalize_label(raw: str | None) -> str:
     if not raw:
         return ""
-    normalized = unicodedata.normalize("NFKC", raw)
-    stripped = _ZERO_WIDTH_CONTROL_RE.sub("", normalized)
-    cleaned = _strip_shortcut_hints(stripped)
-    return " ".join(cleaned.casefold().replace("’", "'").split())
+    return _normalize_label_cached(raw)
+
+
+@lru_cache(maxsize=4096)
+def _parse_raw_button_label(raw_label: str) -> tuple[str, bool, bool, bool]:
+    """Return (normalized_label, is_excluded_label, has_escape, has_confirm) with LRU caching."""
+    if raw_label.isascii():
+        normalized_raw = " ".join(raw_label.split())
+    else:
+        normalized_raw = " ".join(_ZERO_WIDTH_CONTROL_RE.sub("", unicodedata.normalize("NFKC", raw_label)).split())
+    label = _normalize_label_cached(raw_label)
+    excluded_label = not label or label in CHROME_OR_MODEL_LABELS or bool(EXCLUDED_BUTTON_LABEL_RE.search(label))
+    if excluded_label:
+        return label, True, False, False
+    has_escape = bool(_ESCAPE_SHORTCUT_RE.search(normalized_raw))
+    has_confirm = bool(_CONFIRM_SHORTCUT_RE.search(normalized_raw))
+    return label, False, has_escape, has_confirm
 
 
 def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
     """Return True for Gemini.app chrome or model-selector buttons that must never be clicked as approvals."""
-    if EXCLUDED_BUTTON_ID_RE.search(line):
+    if "id=" in line and EXCLUDED_BUTTON_ID_RE.search(line):
         return True
     if not normalized_label:
         return True
@@ -86,23 +112,36 @@ def is_excluded_approval_button(line: str, normalized_label: str) -> bool:
     return False
 
 
+def _parse_button_line(line: str) -> tuple[int, str, bool, bool] | None:
+    """Fast-path single-line AXButton parser returning (row, label, has_esc, has_confirm) or None."""
+    if "AXButton" not in line or "press" not in line:
+        return None
+    if "id=" in line:
+        if "id=sidebar.conversation." in line or EXCLUDED_BUTTON_ID_RE.search(line):
+            return None
+    if ("disabled" in line or "DISABLED" in line or "Disabled" in line) and AX_DISABLED_RE.search(line):
+        return None
+    if "actions=press" not in line and "actions=[press]" not in line and not AX_PRESS_ACTION_RE.search(line):
+        return None
+    match = AX_BUTTON_LINE_RE.match(line)
+    if not match:
+        return None
+    raw_label = match.group(2) or match.group(3) or ""
+    label, is_excluded, has_escape, has_confirm = _parse_raw_button_label(raw_label)
+    if is_excluded:
+        return None
+    return int(match.group(1)), label, has_escape, has_confirm
+
+
 def _parse_button_entries(tree_markdown: str) -> list[tuple[int, str, bool, bool]]:
     """Return (row_index, normalized_label, has_escape_shortcut, has_confirm_shortcut) tuples."""
-    if not tree_markdown:
+    if not tree_markdown or "AXButton" not in tree_markdown or "press" not in tree_markdown:
         return []
     entries: list[tuple[int, str, bool, bool]] = []
     for line in tree_markdown.splitlines():
-        match = AX_BUTTON_LINE_RE.match(line)
-        if not match or not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
-            continue
-        raw_label = match.group(2) or match.group(3) or ""
-        normalized_raw = " ".join(_ZERO_WIDTH_CONTROL_RE.sub("", unicodedata.normalize("NFKC", raw_label)).split())
-        label = normalize_label(raw_label)
-        if is_excluded_approval_button(line, label):
-            continue
-        has_escape = bool(_ESCAPE_SHORTCUT_RE.search(normalized_raw))
-        has_confirm = bool(_CONFIRM_SHORTCUT_RE.search(normalized_raw))
-        entries.append((int(match.group(1)), label, has_escape, has_confirm))
+        parsed = _parse_button_line(line)
+        if parsed is not None:
+            entries.append(parsed)
     return entries
 
 
@@ -124,6 +163,8 @@ def parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
 
 def extract_window_conversation_title(tree_markdown: str) -> str | None:
     """Extract the active conversation title from an AXWindow header line."""
+    if "AXWindow" not in tree_markdown:
+        return None
     match = AX_WINDOW_TITLE_RE.search(tree_markdown)
     if not match:
         return None
@@ -135,9 +176,13 @@ def extract_window_conversation_title(tree_markdown: str) -> str | None:
 
 def parse_sidebar_conversations(tree_markdown: str) -> list[tuple[int, str, str]]:
     """Return (row_index, chat_id, label) entries for pressable sidebar conversation rows."""
+    if "sidebar.conversation." not in tree_markdown or "press" not in tree_markdown:
+        return []
     rows: list[tuple[int, str, str]] = []
     for line in tree_markdown.splitlines():
-        if not AX_PRESS_ACTION_RE.search(line) or AX_DISABLED_RE.search(line):
+        if "sidebar.conversation." not in line or "press" not in line:
+            continue
+        if ("=" in line and AX_DISABLED_RE.search(line)) or not AX_PRESS_ACTION_RE.search(line):
             continue
         match = AX_SIDEBAR_CONV_RE.match(line)
         if match:
@@ -152,6 +197,8 @@ def sidebar_title_matches(label: str, title: str) -> bool:
 
 def current_conversation_id(tree_markdown: str) -> str | None:
     """Only a unique, enabled sidebar entry can bind the window to a conversation."""
+    if "sidebar.conversation." not in tree_markdown:
+        return None
     title = extract_window_conversation_title(tree_markdown)
     if not title:
         return None
@@ -165,7 +212,7 @@ def current_conversation_id(tree_markdown: str) -> str | None:
 def _normalize_model_tier(raw: str | None) -> str | None:
     if not raw:
         return None
-    cleaned = unicodedata.normalize("NFKC", raw).strip().casefold()
+    cleaned = (raw if raw.isascii() else unicodedata.normalize("NFKC", raw)).strip().casefold()
     if cleaned in _MODEL_TIER_MAP:
         return _MODEL_TIER_MAP[cleaned]
     for token in re.split(r"[\s,，/]+", cleaned):
@@ -176,7 +223,7 @@ def _normalize_model_tier(raw: str | None) -> str | None:
 
 def extract_selected_model(tree_markdown: str) -> str | None:
     """Parse normalized selected model tier ('neon', 'carbon', 'helium', 'auto') from AX tree."""
-    if not tree_markdown:
+    if not tree_markdown or "tab_stop_model_selector" not in tree_markdown.casefold():
         return None
     for line in tree_markdown.splitlines():
         if not _MODEL_SELECTOR_LINE_RE.search(line):
@@ -239,6 +286,7 @@ __all__ = [
     "_ZERO_WIDTH_CONTROL_RE",
     "_normalize_model_tier",
     "_parse_button_entries",
+    "_parse_button_line",
     "_strip_shortcut_hints",
     "current_conversation_id",
     "extract_selected_model",

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 
-from .card_guards import classify_terminal_non_approvable_card, is_question_group
+from .card_guards import (
+    _is_question_group_entries,
+    classify_terminal_non_approvable_card,
+)
 from .card_patterns import (
     _ZERO_WIDTH_CONTROL_RE,
     AX_DELETE_GROUP_RE,
@@ -13,7 +16,7 @@ from .card_patterns import (
     LOCAL_GROUP_HEADER_RE,
     LOCAL_MACHINE_CARD_RE,
     NON_CARD_GROUP_RE,
-    _parse_button_entries,
+    _parse_button_line,
     current_conversation_id,
     prefer_conversation_allow_enabled,
 )
@@ -37,37 +40,63 @@ _RESOLVED_CARD_MARKER_RE = re.compile(
 )
 
 
+def _strip_zero_width(text: str) -> str:
+    return text if text.isascii() else _ZERO_WIDTH_CONTROL_RE.sub("", text)
+
+
 def _is_resolved_historical_line(line: str) -> bool:
-    return "AXStaticText" in line and bool(_RESOLVED_CARD_MARKER_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", line)))
+    return "·" in line and "AXStaticText" in line and bool(_RESOLVED_CARD_MARKER_RE.search(_strip_zero_width(line)))
+
+
+def _group_has_local_text(group: str) -> bool:
+    cleaned_group = _strip_zero_width(group)
+    if not LOCAL_MACHINE_CARD_RE.search(cleaned_group):
+        return False
+    if "·" not in group:
+        return True
+    return any(
+        not _is_resolved_historical_line(ln) and LOCAL_MACHINE_CARD_RE.search(_strip_zero_width(ln))
+        for ln in group.splitlines()
+    )
 
 
 def _collect_local_candidate_groups(
     lines: list[str],
-) -> tuple[dict[str, list[str]], list[tuple[str, list[tuple[int, str, bool, bool]]]]]:
-    """Extract named local AXGroup chunks and unlabeled leaf card AXGroups."""
-    groups: dict[str, list[str]] = {}
+    parsed_lines: list[tuple[int, str, bool, bool] | None],
+) -> tuple[
+    dict[str, list[tuple[str, list[tuple[int, str, bool, bool]]]]],
+    list[tuple[str, list[tuple[int, str, bool, bool]]]],
+]:
+    """Extract named local AXGroup chunks and unlabeled leaf card AXGroups in a single pass."""
+    groups: dict[str, list[tuple[str, list[tuple[int, str, bool, bool]]]]] = {}
     leaf_groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = []
+    indents = [len(line) - len(line.lstrip()) for line in lines]
+    n_lines = len(lines)
     for index, line in enumerate(lines):
+        if "AXGroup" not in line:
+            continue
         match = AX_GROUP_HEADER_RE.search(line)
         if match is None:
             continue
         label = match[1][1:-1].strip()
-        indent = len(line) - len(line.lstrip())
+        indent = indents[index]
         end = index + 1
-        while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+        while end < n_lines and indents[end] > indent:
             end += 1
-        chunk = "\n".join(lines[index:end])
+        entries = [entry for entry in parsed_lines[index:end] if entry is not None]
         if LOCAL_GROUP_HEADER_RE.search(label):
-            groups.setdefault(label, []).append(chunk)
-        elif not NON_CARD_GROUP_RE.search(chunk) and not any("AXGroup" in sub for sub in lines[index + 1 : end]):
-            leaf_entries = _parse_button_entries(chunk)
-            if leaf_entries:
-                leaf_groups.append((chunk, leaf_entries))
+            chunk = "\n".join(lines[index:end])
+            groups.setdefault(label, []).append((chunk, entries))
+        elif entries and not any("AXGroup" in sub for sub in lines[index + 1 : end]):
+            chunk = "\n".join(lines[index:end])
+            if not NON_CARD_GROUP_RE.search(chunk):
+                leaf_groups.append((chunk, entries))
     return groups, leaf_groups
 
 
 def _match_flat_tail_card(
     lines: list[str],
+    parsed_lines: list[tuple[int, str, bool, bool] | None],
     snapshot_id: str,
     *,
     prefer: bool,
@@ -84,26 +113,29 @@ def _match_flat_tail_card(
 ) -> tuple[str, str] | None:
     """Fallback matcher for flat native AX trees emitting an unlabeled SwiftUI card at the tail."""
     last_local_idx = -1
-    for idx, line in enumerate(lines):
+    for idx in range(len(lines) - 1, -1, -1):
+        line = lines[idx]
         if (
             "AXStaticText" in line
             and not _is_resolved_historical_line(line)
-            and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", line))
+            and LOCAL_MACHINE_CARD_RE.search(_strip_zero_width(line))
         ):
             last_local_idx = idx
+            break
     if last_local_idx < 0:
         return None
     tail_lines = lines[last_local_idx:]
+    if any("AXGroup" in line for line in tail_lines):
+        return None
+    tail_entries = [entry for entry in parsed_lines[last_local_idx:] if entry is not None]
+    if not (2 <= len(tail_entries) <= 4):
+        return None
     tail_chunk = "\n".join(tail_lines)
     if (
-        any("AXGroup" in line for line in tail_lines)
-        or NON_CARD_GROUP_RE.search(tail_chunk)
+        NON_CARD_GROUP_RE.search(tail_chunk)
         or DESTRUCTIVE_CARD_CONTEXT_RE.search(tail_chunk)
-        or (skip_questions and is_question_group(tail_chunk))
+        or (skip_questions and _is_question_group_entries(tail_chunk, tail_entries))
     ):
-        return None
-    tail_entries = _parse_button_entries(tail_chunk)
-    if not (2 <= len(tail_entries) <= 4):
         return None
     return _select_button_entries(
         tail_entries,
@@ -141,7 +173,13 @@ def find_local_approval_button(
     ignore_labels: frozenset[str] = frozenset(),
 ) -> tuple[str, str] | None:
     """Bind local-machine text and approval buttons to the same named or leaf AXGroup."""
-    if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
+    if not tree_markdown or "AXButton" not in tree_markdown or "press" not in tree_markdown:
+        return None
+    lines = tree_markdown.splitlines()
+    parsed_lines = [_parse_button_line(line) for line in lines]
+    if not any(parsed_lines):
+        return None
+    if not allow_delete_group and "AXGroup" in tree_markdown and AX_DELETE_GROUP_RE.search(tree_markdown):
         return None
     if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
         return None
@@ -151,27 +189,25 @@ def find_local_approval_button(
     current = current_conversation_id(tree_markdown) if prefer or target_chat_id is not None else None
     if target_chat_id is not None and current != target_chat_id:
         return None
-    lines = tree_markdown.splitlines()
-    groups, leaf_groups = _collect_local_candidate_groups(lines)
+    groups, leaf_groups = _collect_local_candidate_groups(lines, parsed_lines)
     candidate_groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = [
-        (merged, _parse_button_entries(merged)) for chunks in groups.values() if (merged := "\n".join(chunks))
+        (merged, [entry for _, ents in items for entry in ents])
+        for items in groups.values()
+        if (merged := "\n".join(chunk for chunk, _ in items))
     ] + leaf_groups
     found: tuple[str, str] | None = None
     for group, group_entries in candidate_groups:
-        if DESTRUCTIVE_CARD_CONTEXT_RE.search(group):
+        if not group_entries:
             continue
-        if skip_questions and is_question_group(group):
+        if skip_questions and _is_question_group_entries(group, group_entries):
             continue
-        has_local_text = any(
-            not _is_resolved_historical_line(ln) and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", ln))
-            for ln in group.splitlines()
-        )
         has_shortcut_card = (
-            2 <= len(group_entries) <= 4
+            approve_all_buttons
+            and 2 <= len(group_entries) <= 4
             and any(esc for _, _, esc, _ in group_entries)
             and any(confirm for _, _, _, confirm in group_entries)
         )
-        if has_local_text or (approve_all_buttons and has_shortcut_card):
+        if has_shortcut_card or _group_has_local_text(group):
             choice = _select_button_entries(
                 group_entries,
                 snapshot_id,
@@ -195,6 +231,7 @@ def find_local_approval_button(
     if found is None and not groups and not leaf_groups:
         found = _match_flat_tail_card(
             lines,
+            parsed_lines,
             snapshot_id,
             prefer=prefer,
             verified_local=current is not None,

@@ -53,6 +53,7 @@ AX_BUTTON_LINE_RE = re.compile(
 )
 AX_PRESS_ACTION_RE = re.compile(
     r"(?:\bactions=(?:\[[^\]]*\bpress\b|press\b)|\[(?:[^\[\]]*[\s,])?press(?:[\s,][^\[\]]*)?\]\s*$)",
+    re.ASCII,
 )
 AX_SHORTCUT_SUFFIX_RE = re.compile(
     r"[，,、;；]\s*(?:"
@@ -81,7 +82,7 @@ AX_DELETE_GROUP_RE = re.compile(
     re.IGNORECASE,
 )
 AX_GROUP_HEADER_RE = re.compile(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")')
-AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE)
+AX_DISABLED_RE = re.compile(r"\bdisabled=true\b", re.IGNORECASE | re.ASCII)
 DESTRUCTIVE_ACTION_RE = re.compile(
     r"\b(?:delete|destroy|wipe|erase|purge|revoke|uninstall|format)\b|永久删除|彻底删除|清空|销毁|删库|强制推送",
     re.IGNORECASE,
@@ -96,6 +97,7 @@ _ZERO_WIDTH_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\u
 AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"\r\n]+)"', re.MULTILINE)
 AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
+    re.ASCII,
 )
 NEEDS_ATTENTION_RE = re.compile(
     r"(?:需要注意|needs attention|注意が必要|주의 필요|attention requise|erfordert aufmerksamkeit|"
@@ -117,13 +119,13 @@ LOCAL_GROUP_HEADER_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b")
+QUESTION_WIDGET_RE = re.compile(r"\b(?:AXRadioButton|AXCheckBox|AXTextField)\b", re.ASCII)
 EXCLUDED_BUTTON_ID_RE = re.compile(
     r"\bid=(?:tab_stop_model_selector|model_selector|model_picker|mic_button|"
     r"remote_browser_button|more_button|sidebar_header_search|sidebar_toggle|"
     r"sidebar\.taskFilterMenu|sidebar\.conversation\.|chat\.scrollToBottomButton|"
     r"chat\.turnNavigationScrubber|newNotebookRow|notebooks/|thumb-up|thumb-down|copy-button)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 EXCLUDED_BUTTON_LABEL_RE = re.compile(
     r"(?:选择模型|選擇模型|切换模型|切換模型|"
@@ -137,15 +139,15 @@ EXCLUDED_BUTTON_LABEL_RE = re.compile(
 )
 NON_CARD_GROUP_RE = re.compile(
     r"(?:id=sidebar\.conversation\.|id=tab_stop_model_selector\b|id=mic_button\b|\bAXTextArea\b|\bAXOutline\b)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 CLOSED_MANDATE_CARD_RE = re.compile(
     r"\b(?:RemyClosedMandateCard|remy_closed_mandate_card|closed_mandate_card)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 ENTERPRISE_DENIED_EECC_RE = re.compile(
     r"\b(?:workspaceDeniedByEecc|workspace_denied_by_eecc|denied_by_eecc)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 
 APPROVAL_QUERY = (

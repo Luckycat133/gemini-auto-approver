@@ -98,6 +98,7 @@ class AXFFIBindings:
         self._cf_str_tid = int(self._cf.CFStringGetTypeID())
         self._cf_arr_tid = int(self._cf.CFArrayGetTypeID())
         self._cf_bool_tid = int(self._cf.CFBooleanGetTypeID())
+        self._cf_key_cache: dict[str, int] = {}
 
         if create_sys_wide is not None and set_timeout is not None:
             try:
@@ -118,6 +119,19 @@ class AXFFIBindings:
 
     def _cfstr(self, text: str) -> int:
         return int(self._cf.CFStringCreateWithCString(None, text.encode("utf-8"), _K_CF_STRING_ENCODING_UTF8) or 0)
+
+    def _intern_cfstr(self, text: str) -> int:
+        cache = self.__dict__.get("_cf_key_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_cf_key_cache"] = cache
+        cached = cache.get(text)
+        if cached:
+            return cached
+        ref = self._cfstr(text)
+        if ref:
+            cache[text] = ref
+        return ref
 
     def _retain(self, ref: int | None) -> int | None:
         if ref:
@@ -171,14 +185,11 @@ class AXFFIBindings:
         return bool(self._cf.CFBooleanGetValue(c_void_p(ref)))
 
     def _ax_attr(self, elem: int, attr: str) -> int | None:
-        key = self._cfstr(attr)
+        key = self._intern_cfstr(attr)
         if not key:
             return None
         out = c_void_p()
-        try:
-            err = int(self._asvc.AXUIElementCopyAttributeValue(c_void_p(elem), c_void_p(key), byref(out)))
-        finally:
-            self._release(key)
+        err = int(self._asvc.AXUIElementCopyAttributeValue(c_void_p(elem), c_void_p(key), byref(out)))
         if err != 0 or not out.value:
             return None
         return int(out.value)
@@ -232,8 +243,56 @@ class AXFFIBindings:
             self._release(arr)
 
     def _perform_press(self, elem: int) -> int:
-        action_key = self._cfstr("AXPress")
-        try:
-            return int(self._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
-        finally:
-            self._release(action_key)
+        action_key = self._intern_cfstr("AXPress")
+        return int(self._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
+
+
+class _LiveScanFFICache:
+    """Per-scan attribute memoizer that evicts entries on CFRelease (pointer-reuse safe)."""
+
+    __slots__ = ("_ffi", "_str_cache")
+
+    def __init__(self, ffi: object) -> None:
+        self._ffi = ffi
+        self._str_cache: dict[tuple[int, str], str] = {}
+
+    def _ax_str(self, elem: int, attr: str) -> str:
+        key = (elem, attr)
+        cached = self._str_cache.get(key)
+        if cached is not None:
+            return cached
+        val: str = self._ffi._ax_str(elem, attr)  # type: ignore[attr-defined]
+        self._str_cache[key] = val
+        return val
+
+    def _evict(self, elem: int) -> None:
+        if not self._str_cache:
+            return
+        for attr in ("AXRole", "AXTitle", "AXDescription", "AXIdentifier", "AXValue"):
+            self._str_cache.pop((elem, attr), None)
+
+    def _ax_attr(self, elem: int, attr: str) -> int | None:
+        return self._ffi._ax_attr(elem, attr)  # type: ignore[attr-defined,no-any-return]
+
+    def _ax_bool(self, elem: int, attr: str) -> bool | None:
+        return self._ffi._ax_bool(elem, attr)  # type: ignore[attr-defined,no-any-return]
+
+    def _ax_supports_press(self, elem: int) -> bool:
+        return bool(self._ffi._ax_supports_press(elem))  # type: ignore[attr-defined]
+
+    def _is_cf_array(self, ref: int | None) -> bool:
+        return bool(self._ffi._is_cf_array(ref))  # type: ignore[attr-defined]
+
+    def _array_count(self, arr_ref: int) -> int:
+        return int(self._ffi._array_count(arr_ref))  # type: ignore[attr-defined]
+
+    def _array_item(self, arr_ref: int, idx: int) -> int:
+        return int(self._ffi._array_item(arr_ref, idx))  # type: ignore[attr-defined]
+
+    def _retain(self, ref: int | None) -> int | None:
+        return self._ffi._retain(ref)  # type: ignore[attr-defined,no-any-return]
+
+    def _release(self, ref: int | None) -> None:
+        if ref:
+            self._evict(ref)
+        self._ffi._release(ref)  # type: ignore[attr-defined]
