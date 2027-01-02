@@ -2,14 +2,48 @@
 
 from __future__ import annotations
 
-import collections
 import subprocess
-import threading
 from types import SimpleNamespace
+from typing import Any
+
+import pytest
 
 from gemini_auto_approver import macos_ax
 from gemini_auto_approver.approver import find_approval_button, find_local_approval_button
 from gemini_auto_approver.macos_ax import NativeAXRuntime
+
+
+def _make_runtime(
+    nodes: dict[int, dict[str, str]],
+    arrays: dict[int, list[int]],
+    *,
+    ax_attr: Any = None,
+    perform_press: Any = None,
+) -> tuple[NativeAXRuntime, list[int], list[int]]:
+    released: list[int] = []
+    pressed: list[int] = []
+    ffi = SimpleNamespace(
+        _create_application=lambda _pid: 100,
+        _is_cf_array=lambda ref: bool(ref),
+        _array_count=lambda ref: len(arrays.get(ref, [])),
+        _array_item=lambda ref, index: arrays[ref][index],
+        _ax_attr=ax_attr
+        or (
+            lambda elem, attr: (
+                (200 if elem == 100 else None)
+                if attr == "AXWindows"
+                else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
+            )
+        ),
+        _ax_str=lambda elem, attr: nodes.get(elem, {}).get(attr, ""),
+        _ax_bool=lambda *_: True,
+        _ax_size=lambda _elem: (0.0, 0.0),
+        _ax_supports_press=lambda *_: True,
+        _perform_press=perform_press or (lambda elem: pressed.append(elem) or 0),
+        _retain=lambda elem: elem,
+        _release=lambda elem: released.append(elem) if elem else None,
+    )
+    return NativeAXRuntime(ffi=ffi), released, pressed  # type: ignore[arg-type]
 
 
 def _mock_runtime():
@@ -26,34 +60,7 @@ def _mock_runtime():
         6: {"AXRole": "AXButton", "AXDescription": "允许", "AXIdentifier": "tab_stop_允许"},
     }
     arrays = {200: [1], 1001: [2, 3], 1003: [4, 5, 6]}
-    released: list[int] = []
-    pressed: list[int] = []
-
-    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
-    runtime._cf_arr_tid = 1
-    runtime._lock = threading.Lock()
-    runtime._snapshots = collections.OrderedDict()
-    runtime._asvc = SimpleNamespace(
-        AXUIElementCreateApplication=lambda _pid: 100,
-        AXUIElementPerformAction=lambda elem, _action: pressed.append(elem.value) or 0,
-    )
-    runtime._cf = SimpleNamespace(
-        CFGetTypeID=lambda _ref: 1,
-        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
-        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
-    )
-    runtime._ax_attr = lambda elem, attr: (
-        (200 if elem == 100 else None)
-        if attr == "AXWindows"
-        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
-    )
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._ax_bool = lambda *_: True
-    runtime._ax_supports_press = lambda *_: True
-    runtime._cfstr = lambda _text: 999
-    runtime._retain = lambda elem: elem
-    runtime._release = lambda elem: released.append(elem) if elem else None
-    return runtime, released, pressed
+    return _make_runtime(nodes, arrays)
 
 
 def test_native_ax_keeps_local_group_text_and_buttons_bound_to_snapshot():
@@ -91,7 +98,7 @@ def test_click_validation_and_error_code():
     assert runtime.click("snap:abc") == {"error": "invalid row index"}
 
     snap = runtime._store_snapshot({1: 42})
-    runtime._asvc.AXUIElementPerformAction = lambda _elem, _action: -25200
+    runtime._ffi._perform_press = lambda _elem: -25200
     assert runtime.click(f"{snap}:1") == {"error": "AXPress failed (code=-25200)"}
 
 
@@ -121,14 +128,7 @@ def test_check_accessibility_status_non_macos(monkeypatch):
 
 
 def test_get_window_state_survives_cf_pointer_address_reuse_after_release():
-    runtime, released, _pressed = _mock_runtime()
     free_pool: list[int] = []
-
-    def release_to_pool(elem: int) -> None:
-        if elem:
-            released.append(elem)
-            free_pool.append(elem)
-
     nodes = {
         1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Reuse"},
         2: {"AXRole": "AXGroup", "AXDescription": "First card"},
@@ -152,11 +152,14 @@ def test_get_window_state_survives_cf_pointer_address_reuse_after_release():
             return 1000 + elem if 1000 + elem in arrays else None
         return None
 
-    runtime._ax_attr = ax_attr
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._cf.CFArrayGetCount = lambda ref: len(arrays.get(ref.value, []))
-    runtime._cf.CFArrayGetValueAtIndex = lambda ref, idx: arrays[ref.value][idx]
-    runtime._release = release_to_pool
+    runtime, released, _pressed = _make_runtime(nodes, arrays, ax_attr=ax_attr)
+
+    def release_to_pool(elem: int) -> None:
+        if elem:
+            released.append(elem)
+            free_pool.append(elem)
+
+    runtime._ffi._release = release_to_pool
 
     result = runtime.get_window_state(pid=1, window_id=0, query="允许|取消")
     assert result is not None
@@ -165,7 +168,6 @@ def test_get_window_state_survives_cf_pointer_address_reuse_after_release():
 
 
 def test_scroll_area_group_dfs_visits_newest_row_first_under_tight_budget():
-    runtime, _released, _pressed = _mock_runtime()
     nodes: dict[int, dict[str, str]] = {
         1: {"AXRole": "AXWindow", "AXTitle": "Gemini - Long Chat"},
         2: {"AXRole": "AXScrollArea"},
@@ -203,14 +205,7 @@ def test_scroll_area_group_dfs_visits_newest_row_first_under_tight_budget():
             arrays[1000 + card_id] = [cancel_id, allow_id]
 
     arrays[1003] = row_ids
-    runtime._ax_attr = lambda elem, attr: (
-        200
-        if attr == "AXWindows" and elem == 100
-        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
-    )
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._cf.CFArrayGetCount = lambda ref: len(arrays.get(ref.value, []))
-    runtime._cf.CFArrayGetValueAtIndex = lambda ref, idx: arrays[ref.value][idx]
+    runtime, _released, _pressed = _make_runtime(nodes, arrays)
 
     result = runtime.get_window_state(pid=1, window_id=0, query="允许|取消", max_elements=60)
     assert result is not None
@@ -244,7 +239,6 @@ def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
         1005: [6],
         1006: [7],
     }
-    # 100 sidebar rows, only 2 visible
     sidebar_rows = list(range(2000, 2100))
     for r in sidebar_rows:
         nodes[r] = {"AXRole": "AXButton", "AXDescription": f"Chat {r}", "AXIdentifier": f"sidebar.conversation.c_{r}"}
@@ -252,7 +246,6 @@ def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
     visible_rows_ref = 9004
     arrays[visible_rows_ref] = sidebar_rows[:2]
 
-    # 80 old conversation turns + active approval card at the end
     conv_children: list[int] = []
     for idx in range(80):
         nid = 3000 + idx
@@ -266,20 +259,6 @@ def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
     conv_children.append(card_group)
     arrays[1007] = conv_children
 
-    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
-    runtime._cf_arr_tid = 1
-    runtime._lock = threading.Lock()
-    runtime._snapshots = collections.OrderedDict()
-    runtime._asvc = SimpleNamespace(
-        AXUIElementCreateApplication=lambda _pid: 100,
-        AXUIElementPerformAction=lambda _elem, _action: 0,
-    )
-    runtime._cf = SimpleNamespace(
-        CFGetTypeID=lambda _ref: 1,
-        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
-        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
-    )
-
     def fake_ax_attr(elem, attr):
         if attr == "AXWindows":
             return 200 if elem == 100 else None
@@ -289,13 +268,7 @@ def test_native_ax_bounds_large_sidebar_and_reads_conversation_tail():
             return 1000 + elem if 1000 + elem in arrays else None
         return None
 
-    runtime._ax_attr = fake_ax_attr
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._ax_bool = lambda *_: True
-    runtime._ax_supports_press = lambda *_: True
-    runtime._cfstr = lambda _text: 999
-    runtime._retain = lambda elem: elem
-    runtime._release = lambda _elem: None
+    runtime, _released, _pressed = _make_runtime(nodes, arrays, ax_attr=fake_ax_attr)
 
     result = runtime.get_window_state(
         pid=1,
@@ -329,7 +302,7 @@ def test_find_app_pids_with_explicit_bundle_id_does_not_fallback_to_pgrep(monkey
 def test_list_apps_preserves_none_when_frontmost_unreadable(monkeypatch):
     runtime, _released, _pressed = _mock_runtime()
     monkeypatch.setattr(runtime, "_find_app_pids", lambda _app, bundle_id=None: [42])
-    runtime._ax_bool = lambda _elem, _attr: None
+    runtime._ffi._ax_bool = lambda _elem, _attr: None
     result = runtime.list_apps("Gemini", bundle_id="com.google.GeminiMacOS")
     assert result == {"apps": [{"pid": 42, "name": "Gemini", "bundle_id": "com.google.GeminiMacOS", "active": None}]}
 
@@ -344,31 +317,7 @@ def test_native_ax_sanitizes_line_breaks_and_emits_traditional_chinese_delete_gr
         6: {"AXRole": "AXStaticText", "AXValue": "Run on\r\nyour machine"},
     }
     arrays: dict[int, list[int]] = {200: [1], 1001: [2], 1002: [3, 4, 5, 6]}
-
-    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
-    runtime._cf_arr_tid = 1
-    runtime._lock = threading.Lock()
-    runtime._snapshots = collections.OrderedDict()
-    runtime._asvc = SimpleNamespace(
-        AXUIElementCreateApplication=lambda _pid: 100,
-        AXUIElementPerformAction=lambda _elem, _action: 0,
-    )
-    runtime._cf = SimpleNamespace(
-        CFGetTypeID=lambda _ref: 1,
-        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
-        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
-    )
-    runtime._ax_attr = lambda elem, attr: (
-        (200 if elem == 100 else None)
-        if attr == "AXWindows"
-        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
-    )
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._ax_bool = lambda *_: True
-    runtime._ax_supports_press = lambda *_: True
-    runtime._cfstr = lambda _text: 999
-    runtime._retain = lambda elem: elem
-    runtime._release = lambda _elem: None
+    runtime, _released, _pressed = _make_runtime(nodes, arrays)
 
     result = runtime.get_window_state(pid=1, window_id=0, query="")
     assert result is not None
@@ -380,28 +329,22 @@ def test_native_ax_sanitizes_line_breaks_and_emits_traditional_chinese_delete_gr
     assert "AXButton (Cancel Now)" in tree
     assert "AXRadioButton (Option A)" in tree
     assert 'AXStaticText = "Run on your machine"' in tree
-    # Every emitted line is properly structured (no broken continuation lines)
     assert all(line.lstrip().startswith("- ") for line in tree.splitlines())
 
 
 def test_get_window_state_releases_retained_elements_on_base_exception():
-    import pytest
-
     runtime, released, _pressed = _mock_runtime()
-    orig_ax_str = runtime._ax_str
+    orig_ax_str = runtime._ffi._ax_str
 
     def failing_ax_str(elem, attr):
-        # Node 2 is a pressable sidebar button retained in retained_elements;
-        # raise when visiting node 5 so both retained_elements (2) and queued (6) must be released.
         if elem == 5 and attr == "AXRole":
             raise RuntimeError("simulated traversal failure")
         return orig_ax_str(elem, attr)
 
-    runtime._ax_str = failing_ax_str
+    runtime._ffi._ax_str = failing_ax_str
     with pytest.raises(RuntimeError, match="simulated traversal failure"):
         runtime.get_window_state(pid=1, window_id=0, query="")
 
-    # Node 2 was in retained_elements, node 5 was cur, node 6 was still queued: all must be released.
     assert 2 in released
     assert 5 in released
     assert 6 in released
@@ -415,19 +358,10 @@ def test_get_window_state_enforces_max_ax_depth_and_cycle_guard():
         nid = 10 + depth
         nodes[nid] = {"AXRole": "AXGroup", "AXDescription": f"d{depth}"}
         arrays[1000 + nid] = [nid + 1]
-    # Add a cycle back to node 12
     last_nid = 10 + macos_ax._MAX_AX_DEPTH + 5
     arrays[1000 + last_nid] = [12]
 
-    runtime, released, _pressed = _mock_runtime()
-    runtime._cf.CFArrayGetCount = lambda ref: len(arrays[ref.value])
-    runtime._cf.CFArrayGetValueAtIndex = lambda ref, index: arrays[ref.value][index]
-    runtime._ax_attr = lambda elem, attr: (
-        (200 if elem == 100 else None)
-        if attr == "AXWindows"
-        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
-    )
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    runtime, released, _pressed = _make_runtime(nodes, arrays)
 
     result = runtime.get_window_state(pid=1, window_id=0, query="", max_elements=macos_ax._MAX_AX_DEPTH + 10)
     assert result is not None

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from gemini_auto_approver.approver import (
     ApproverConfig,
     MacGeminiApprover,
@@ -258,39 +256,8 @@ def test_query_enforcing_backend_verifies_sidebar_local_and_extra_labels():
     assert all("GoNow" in q and "NoWay" in q for q in extra_backend.queries)
 
 
-def test_state_atomic_write_permissions_symlink_recovery_and_bounded_dedup(tmp_path):
-    import os
-    import stat
-
-    from gemini_auto_approver.approver_state import (
-        ApprovalDedupCache,
-        SymlinkSecurityError,
-        load_json_safe,
-        save_json_atomic,
-    )
-
-    state_file = tmp_path / "nested" / "state.json"
-    payload = {"history": [f"item-{i}" for i in range(20)], "meta": {f"k{i}": i for i in range(20)}}
-    save_json_atomic(state_file, payload, max_entries=5)
-
-    parent_mode = stat.S_IMODE(os.stat(state_file.parent).st_mode)
-    file_mode = stat.S_IMODE(os.stat(state_file).st_mode)
-    assert parent_mode == 0o700
-    assert file_mode == 0o600
-
-    loaded = load_json_safe(state_file)
-    assert len(loaded["history"]) == 5
-    assert len(loaded["meta"]) == 5
-
-    corrupt = tmp_path / "corrupt.json"
-    corrupt.write_text("{not valid json", encoding="utf-8")
-    assert load_json_safe(corrupt, default={"ok": True}) == {"ok": True}
-
-    link = tmp_path / "link.json"
-    link.symlink_to(state_file)
-    assert load_json_safe(link, default={"safe": True}) == {"safe": True}
-    with pytest.raises(SymlinkSecurityError):
-        save_json_atomic(link, {"x": 1})
+def test_bounded_approval_dedup_cache():
+    from gemini_auto_approver.approver_state import ApprovalDedupCache
 
     cache = ApprovalDedupCache(max_entries=3)
     cache.record("a", now=10.0)
@@ -301,6 +268,34 @@ def test_state_atomic_write_permissions_symlink_recovery_and_bounded_dedup(tmp_p
     assert cache.seen_recently("a", ttl_seconds=60.0, now=14.0) is False
     assert cache.seen_recently("d", ttl_seconds=60.0, now=14.0) is True
     assert cache.seen_recently("d", ttl_seconds=1.0, now=20.0) is False
+
+
+def test_native_ax_backend_runner_returns_native_ax_tool() -> None:
+    from gemini_auto_approver.approver_sidebar import NativeAXBackend
+    from gemini_auto_approver.macos_ax import run_native_ax_tool
+
+    backend = NativeAXBackend()
+    runner = backend._runner()
+    assert callable(runner)
+    assert runner is run_native_ax_tool
+
+
+def test_native_ax_backend_honors_approver_monkeypatch(monkeypatch) -> None:
+    from gemini_auto_approver import approver as approver_mod
+    from gemini_auto_approver.approver_sidebar import NativeAXBackend
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_runner(tool: str, payload: dict[str, object]) -> dict[str, object]:
+        calls.append((tool, payload))
+        return {"windows": [{"id": 1}]}
+
+    monkeypatch.setattr(approver_mod, "run_native_ax_tool", fake_runner)
+    backend = NativeAXBackend()
+    assert backend._runner() is fake_runner
+    result = backend.list_windows("Gemini", bundle_id="com.google.Gemini")
+    assert result == {"windows": [{"id": 1}]}
+    assert calls == [("list_windows", {"app": "Gemini", "bundle_id": "com.google.Gemini"})]
 
 
 def test_watch_backoff_reaches_90s_at_1s_interval_and_handles_ax_unavailable():

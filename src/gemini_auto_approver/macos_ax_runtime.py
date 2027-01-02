@@ -16,7 +16,6 @@ from .ax_ffi import (
     _LSAPPINFO_PID_RE,
     _MAX_SNAPSHOTS,
     AXFFIBindings,
-    _LegacyFFIProxy,
 )
 from .ax_traversal import AXTreeTraverser
 
@@ -55,8 +54,6 @@ class NativeAXRuntime:
 
     @property
     def _ffi(self) -> Any:
-        if "_ax_attr" in self.__dict__:
-            return _LegacyFFIProxy(self)
         binding = self.__dict__.get("_ffi_binding")
         if binding is None:
             binding = AXFFIBindings()

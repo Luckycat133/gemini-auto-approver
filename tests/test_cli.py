@@ -96,7 +96,7 @@ def test_cli_flags_override_config_backend_and_app_and_apply_to_doctor(tmp_path,
     cfg_file.write_text(
         json.dumps(
             {
-                "backend": "cua-driver",
+                "backend": "auto",
                 "app_name": "Gemini Canary",
                 "bundle_id": "com.google.GeminiCanary",
             }
@@ -121,7 +121,7 @@ def test_cli_flags_override_config_backend_and_app_and_apply_to_doctor(tmp_path,
 
     monkeypatch.setattr(cli, "check_accessibility_status", fake_status)
 
-    # Explicit --backend=native overrides config's backend=cua-driver, while doctor uses config's app_name/bundle_id.
+    # Explicit --backend=native overrides config's backend=auto, while doctor uses config's app_name/bundle_id.
     assert cli.main(["doctor", "--config", str(cfg_file), "--backend=native", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["app_name"] == "Gemini Canary"

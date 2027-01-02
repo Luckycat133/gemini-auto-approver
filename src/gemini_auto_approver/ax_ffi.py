@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 import re
 from ctypes import byref, c_bool, c_char_p, c_double, c_int32, c_int64, c_uint32, c_void_p
-from typing import Any
 
 _K_CF_STRING_ENCODING_UTF8 = 0x08000100
 _K_AX_VALUE_CGSIZE_TYPE = 2
@@ -238,52 +237,3 @@ class AXFFIBindings:
             return int(self._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
         finally:
             self._release(action_key)
-
-
-class _LegacyFFIProxy:
-    """Adapter for tests that monkeypatch legacy FFI attributes directly on NativeAXRuntime."""
-
-    def __init__(self, runtime: Any) -> None:
-        self._rt = runtime
-
-    def _create_application(self, pid: int) -> int:
-        return int(self._rt._asvc.AXUIElementCreateApplication(pid) or 0)
-
-    def _retain(self, ref: int | None) -> int | None:
-        return self._rt._retain(ref)
-
-    def _release(self, ref: int | None) -> None:
-        self._rt._release(ref)
-
-    def _is_cf_array(self, ref: int | None) -> bool:
-        arr_tid = getattr(self._rt, "_cf_arr_tid", 1)
-        return bool(ref and self._rt._cf.CFGetTypeID(c_void_p(ref)) == arr_tid)
-
-    def _array_count(self, arr_ref: int) -> int:
-        return int(self._rt._cf.CFArrayGetCount(c_void_p(arr_ref)))
-
-    def _array_item(self, arr_ref: int, idx: int) -> int:
-        return int(self._rt._cf.CFArrayGetValueAtIndex(c_void_p(arr_ref), idx) or 0)
-
-    def _ax_attr(self, elem: int, attr: str) -> int | None:
-        return self._rt._ax_attr(elem, attr)
-
-    def _ax_str(self, elem: int, attr: str) -> str:
-        return self._rt._ax_str(elem, attr)
-
-    def _ax_bool(self, elem: int, attr: str) -> bool | None:
-        return self._rt._ax_bool(elem, attr)
-
-    def _ax_size(self, elem: int) -> tuple[float, float]:
-        ax_size = getattr(self._rt, "_ax_size", None)
-        return ax_size(elem) if callable(ax_size) else (0.0, 0.0)
-
-    def _ax_supports_press(self, elem: int) -> bool:
-        return bool(self._rt._ax_supports_press(elem))
-
-    def _perform_press(self, elem: int) -> int:
-        action_key = self._rt._cfstr("AXPress")
-        try:
-            return int(self._rt._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
-        finally:
-            self._rt._release(action_key)

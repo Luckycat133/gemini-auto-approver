@@ -39,14 +39,6 @@ def _format_scan_text(result: ScanResult, *, dry_run: bool) -> str:
 
 
 def _format_doctor_text(status: dict[str, Any]) -> str:
-    if status.get("backend") == "cua-driver":
-        return "\n".join(
-            [
-                f"cua-driver found: {'yes' if status['driver_found'] else 'no'}",
-                f"Gemini.app windows: {status['window_count'] if status['windows_readable'] else 'unavailable'}",
-                f"Status: {'READY' if status['ready'] else 'NOT READY'}",
-            ]
-        )
     lines = [
         f"Platform: {status['platform']} ({'macOS' if status['macos'] else 'unsupported'})",
         f"AX runtime loaded: {'yes' if status['runtime_loaded'] else 'no'}",

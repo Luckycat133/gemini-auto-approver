@@ -4,7 +4,7 @@ Background macOS Accessibility & Web approval watcher (`com.gemini-auto-approver
 
 ## Modules
 - `approver.py`, `approver_actions.py`, `approver_sidebar.py`, `approver_state.py`: core approval loop, action helpers, sidebar switching, and persisted state
-- `ax_ffi.py`, `ax_traversal.py`, `macos_ax.py`, `cua_driver.py`: macOS Accessibility FFI, traversal, and driver backends
+- `ax_ffi.py`, `ax_query_filter.py`, `ax_traversal.py`, `macos_ax.py`, `macos_ax_runtime.py`: macOS Accessibility FFI, query scoping, traversal, and native runtime backend
 - `card_guards.py`, `card_patterns.py`, `card_matcher.py`: card safety guards, patterns, and matching
 - `cli.py`, `cli_config.py`, `cli_format.py`, `app_health.py`: CLI entrypoints, config parsing, formatting, and health checks
 

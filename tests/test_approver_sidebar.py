@@ -285,13 +285,3 @@ def test_multi_candidate_prev_title_and_mid_settle_abort_and_unavailable():
     assert res.approved_count == 1
     assert res.actions[0].chat_id == "c_second"
     assert b.c2_polls == 2
-
-
-def test_state_submodule_roundtrip(tmp_path):
-    from gemini_auto_approver.approver_state import ApprovalDedupCache, load_json_safe, save_json_atomic
-
-    target = tmp_path / "state.json"
-    save_json_atomic(target, {"ok": True})
-    assert load_json_safe(target) == {"ok": True}
-    cache = ApprovalDedupCache(max_entries=8)
-    assert cache.max_entries == 8

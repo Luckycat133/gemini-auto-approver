@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from .approver_state import (
+    APP_NAME,
     DEFAULT_MAX_STATE_BYTES,
     ApproverConfig,
     SymlinkSecurityError,
     _reject_ancestor_symlinks,
 )
-from .cua_driver import APP_NAME
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config/gemini-auto-approver/config.json"
 
@@ -68,10 +68,10 @@ def _parse_int(raw: Any, default: int, *, minimum: int | None = None) -> int:
 def _resolve_backend(args: argparse.Namespace, file_cfg: dict[str, Any] | None = None) -> str:
     cfg = file_cfg or {}
     if args.backend is not None:
-        return str(args.backend)
+        return "native" if str(args.backend) in {"native", "auto"} else str(args.backend)
     cfg_backend = cfg.get("backend")
-    if cfg_backend in {"native", "cua-driver", "auto"}:
-        return str(cfg_backend)
+    if cfg_backend in {"native", "auto"}:
+        return "native"
     return "native"
 
 

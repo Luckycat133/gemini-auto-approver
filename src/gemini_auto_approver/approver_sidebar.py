@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from .approver_actions import (
@@ -87,7 +87,7 @@ class NativeAXBackend:
 
 
 def select_sidebar_candidates(
-    sidebar_rows: list[tuple[int, str | None, str]],
+    sidebar_rows: Sequence[tuple[int, str | None, str]],
     *,
     target_chat_id: str | None,
     orig_title: str | None,

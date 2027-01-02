@@ -28,7 +28,6 @@ from .ax_ffi import (
     _SKIP_DESCEND_ROLES,
     AXFFIBindings,
     _CGSize,
-    _LegacyFFIProxy,
     _sanitize_single_line,
 )
 from .macos_ax_runtime import NativeAXRuntime
@@ -143,7 +142,6 @@ __all__ = [
     "_K_CF_STRING_ENCODING_UTF8",
     "_LINE_BREAK_RE",
     "_LSAPPINFO_PID_RE",
-    "_LegacyFFIProxy",
     "_MAX_AX_DEPTH",
     "_MAX_CONVERSATION_TAIL_CHILDREN",
     "_MAX_OUTLINE_FALLBACK_ROWS",

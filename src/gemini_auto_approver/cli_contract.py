@@ -91,8 +91,6 @@ def infer_doctor_error_kind(status: dict[str, Any]) -> str | None:
     """Derive canonical error_kind from doctor status dict."""
     if status.get("ready"):
         return None
-    if status.get("backend") == "cua-driver":
-        return ErrorKind.AX_UNAVAILABLE.value
     if status.get("macos") is False:
         return ErrorKind.AX_UNAVAILABLE.value
     if status.get("accessibility_trusted") is False:

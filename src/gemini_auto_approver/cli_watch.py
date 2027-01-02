@@ -12,7 +12,7 @@ from typing import Any
 
 from . import __version__
 from .app_health import GeminiAppHealthMonitor, HealthCheckResult
-from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
+from .approver_state import APP_NAME, BUNDLE_ID, ApproverConfig, ScanResult, WatchWarningThrottler
 from .cli_config import _parse_float
 from .cli_contract import (
     ErrorKind,
@@ -21,7 +21,6 @@ from .cli_contract import (
     validate_positive_finite_option,
 )
 from .cli_format import _emit_line, _format_scan_text, _timestamp
-from .cua_driver import APP_NAME, BUNDLE_ID
 
 __all__ = ["_configure_watch_logging", "_run_watch_command"]
 

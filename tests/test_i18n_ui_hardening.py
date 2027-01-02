@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import collections
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -22,31 +20,25 @@ from gemini_auto_approver.macos_ax import NativeAXRuntime
 
 
 def _build_mock_runtime(nodes: dict[int, dict[str, str]], arrays: dict[int, list[int]]) -> NativeAXRuntime:
-    runtime = NativeAXRuntime.__new__(NativeAXRuntime)
-    runtime._cf_arr_tid = 1
-    runtime._lock = threading.Lock()
-    runtime._snapshots = collections.OrderedDict()
-    runtime._asvc = SimpleNamespace(
-        AXUIElementCreateApplication=lambda _pid: 100,
-        AXUIElementPerformAction=lambda _elem, _action: 0,
+    ffi = SimpleNamespace(
+        _create_application=lambda _pid: 100,
+        _is_cf_array=lambda ref: bool(ref),
+        _array_count=lambda ref: len(arrays[ref]),
+        _array_item=lambda ref, index: arrays[ref][index],
+        _ax_attr=lambda elem, attr: (
+            (200 if elem == 100 else None)
+            if attr == "AXWindows"
+            else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
+        ),
+        _ax_str=lambda elem, attr: nodes.get(elem, {}).get(attr, ""),
+        _ax_bool=lambda *_: True,
+        _ax_size=lambda _elem: (0.0, 0.0),
+        _ax_supports_press=lambda *_: True,
+        _perform_press=lambda _elem: 0,
+        _retain=lambda elem: elem,
+        _release=lambda _elem: None,
     )
-    runtime._cf = SimpleNamespace(
-        CFGetTypeID=lambda _ref: 1,
-        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
-        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
-    )
-    runtime._ax_attr = lambda elem, attr: (
-        (200 if elem == 100 else None)
-        if attr == "AXWindows"
-        else (1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None)
-    )
-    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
-    runtime._ax_bool = lambda *_: True
-    runtime._ax_supports_press = lambda *_: True
-    runtime._cfstr = lambda _text: 999
-    runtime._retain = lambda elem: elem
-    runtime._release = lambda _elem: None
-    return runtime
+    return NativeAXRuntime(ffi=ffi)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

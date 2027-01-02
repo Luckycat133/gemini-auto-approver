@@ -6,9 +6,9 @@ import argparse
 from typing import Any
 
 from . import __version__
+from .approver_state import APP_NAME
 from .cli_config import DEFAULT_CONFIG_PATH
 from .cli_contract import JSON_SCHEMA_VERSION
-from .cua_driver import APP_NAME
 
 __all__ = [
     "_add_common_scan_args",
@@ -37,9 +37,9 @@ class _JsonSchemaVersionAction(argparse.Action):
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--backend",
-        choices=("native", "cua-driver", "auto"),
+        choices=("native", "auto"),
         default=None,
-        help="Use native Accessibility (default), cua-driver, or auto (native when trusted, else cua-driver).",
+        help="Accessibility backend (native macOS AXUIElement; 'auto' aliases 'native').",
     )
     parser.add_argument("--app", default=None, help=f"Target macOS application name (default: {APP_NAME}).")
     parser.add_argument("--bundle-id", default=None, help="Optional macOS bundle identifier for process targeting.")
