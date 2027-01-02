@@ -254,6 +254,7 @@ class MacGeminiApprover:
         stop_event: threading.Event | None = None,
         on_scan: Callable[[ScanResult], None] | None = None,
         max_backoff_seconds: float = 15.0,
+        before_click: Callable[[ApprovalAction], bool] | None = None,
     ) -> int:
         """Continuously poll Gemini.app windows and approve matching cards."""
         poll_interval = max(0.2, float(interval))
@@ -268,7 +269,11 @@ class MacGeminiApprover:
                 if stop_event is not None and stop_event.is_set():
                     break
                 try:
-                    result = self.scan_and_approve_once(target_chat_id=target_chat_id, dry_run=dry_run)
+                    result = self.scan_and_approve_once(
+                        target_chat_id=target_chat_id,
+                        dry_run=dry_run,
+                        before_click=before_click,
+                    )
                     total_approved += result.approved_count
                 except (KeyboardInterrupt, SystemExit):
                     raise

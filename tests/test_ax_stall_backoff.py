@@ -194,9 +194,7 @@ def test_ax_ffi_system_wide_timeout_and_fallback(monkeypatch: pytest.MonkeyPatch
     class FakeAsvc:
         def __init__(self) -> None:
             self.AXIsProcessTrusted = _FakeFunc(lambda: True)
-            self.AXUIElementCreateSystemWide = _FakeFunc(
-                lambda: (calls.append(("syswide", None, None)), 77)[1]
-            )
+            self.AXUIElementCreateSystemWide = _FakeFunc(lambda: (calls.append(("syswide", None, None)), 77)[1])
             self.AXUIElementSetMessagingTimeout = _FakeFunc(
                 lambda elem, timeout: (calls.append(("timeout", getattr(elem, "value", elem), float(timeout))), 0)[1]
             )
@@ -277,8 +275,8 @@ def test_execute_approval_retries_verify_dismissal_on_truncation() -> None:
             call_num += 1
             queries.append(kwargs["query"])
             if call_num == 1:
-                return {"snapshot_id": "s1", "tree_markdown": "- [0] AXWindow \"Gemini\"", "truncated": True}
-            return {"snapshot_id": "s2", "tree_markdown": "- [0] AXWindow \"Gemini\"", "truncated": False}
+                return {"snapshot_id": "s1", "tree_markdown": '- [0] AXWindow "Gemini"', "truncated": True}
+            return {"snapshot_id": "s2", "tree_markdown": '- [0] AXWindow "Gemini"', "truncated": False}
 
     approver = SimpleNamespace(config=cfg, backend=FakeBackend(), _sleep=lambda s: sleeps.append(s))
     action = execute_approval(

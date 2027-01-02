@@ -287,4 +287,3 @@ class _LegacyFFIProxy:
             return int(self._rt._asvc.AXUIElementPerformAction(c_void_p(elem), c_void_p(action_key)))
         finally:
             self._rt._release(action_key)
-

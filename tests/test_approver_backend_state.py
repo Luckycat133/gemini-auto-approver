@@ -367,9 +367,7 @@ def test_watch_warning_throttler_and_candidate_missing_local_context():
         "candidate_missing_local_machine_context",
     )
     assert throttler.due_reasons(["local_group_or_safety_rejected"], now=130.0) == ()
-    assert throttler.due_reasons(["local_group_or_safety_rejected"], now=161.0) == (
-        "local_group_or_safety_rejected",
-    )
+    assert throttler.due_reasons(["local_group_or_safety_rejected"], now=161.0) == ("local_group_or_safety_rejected",)
 
     class _SidebarMissingContextBackend:
         def list_windows(self, app_name: str, bundle_id: str | None = None):
@@ -397,4 +395,3 @@ def test_watch_warning_throttler_and_candidate_missing_local_context():
     )
     result = approver.scan_and_approve_once()
     assert "candidate_missing_local_machine_context" in result.skipped_reasons
-

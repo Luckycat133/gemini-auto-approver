@@ -49,7 +49,7 @@ class _FakeBackend:
 def _tree(title: str, model_line: str | None, with_card: bool = True) -> str:
     lines = [
         f'- [1] AXWindow "{title}"',
-        '  - [2] AXButton (sidebar row) [id=sidebar.conversation.c_demo actions=[press]]',
+        "  - [2] AXButton (sidebar row) [id=sidebar.conversation.c_demo actions=[press]]",
     ]
     if model_line:
         lines.append(f"  - [3] {model_line}")
@@ -68,34 +68,25 @@ def _tree(title: str, model_line: str | None, with_card: bool = True) -> str:
 def test_extract_selected_model_zh_en_and_custom_actions() -> None:
     assert (
         extract_selected_model(
-            'AXButton (Neon，选择模型) [id=tab_stop_model_selector '
+            "AXButton (Neon，选择模型) [id=tab_stop_model_selector "
             'help="下一个模型 (⇧⌘])" actions=[press] custom_actions=["Neon"]}'
         )
         == "neon"
     )
     assert (
-        extract_selected_model(
-            'AXButton (Carbon，选择模型) [id=tab_stop_model_selector custom_actions=["Carbon"]}'
-        )
+        extract_selected_model('AXButton (Carbon，选择模型) [id=tab_stop_model_selector custom_actions=["Carbon"]}')
         == "carbon"
     )
     assert (
-        extract_selected_model(
-            'AXButton (Helium，选择模型) [id=tab_stop_model_selector custom_actions=["Helium"]}'
-        )
+        extract_selected_model('AXButton (Helium，选择模型) [id=tab_stop_model_selector custom_actions=["Helium"]}')
         == "helium"
     )
     assert (
-        extract_selected_model(
-            'AXButton (Auto，选择模型) [id=tab_stop_model_selector custom_actions=["Auto"]}'
-        )
+        extract_selected_model('AXButton (Auto，选择模型) [id=tab_stop_model_selector custom_actions=["Auto"]}')
         == "auto"
     )
     assert (
-        extract_selected_model(
-            "AXButton (Neon, Select model) [id=tab_stop_model_selector actions=[press]]"
-        )
-        == "neon"
+        extract_selected_model("AXButton (Neon, Select model) [id=tab_stop_model_selector actions=[press]]") == "neon"
     )
     assert extract_selected_model("AXButton (Allow) [actions=[press]]") is None
 
@@ -124,9 +115,7 @@ def test_downgrade_from_carbon_to_helium_refuses_approval(caplog: Any) -> None:
     assert backend.clicks == []
     assert "model_downgraded_to_helium" in second.skipped_reasons
     assert any(
-        "Refusing auto-approval: conversation model unexpectedly downgraded "
-        "from carbon to helium"
-        in m
+        "Refusing auto-approval: conversation model unexpectedly downgraded from carbon to helium" in m
         for m in caplog.messages
     )
 
@@ -290,17 +279,17 @@ def test_main_tab_and_sidebar_share_tracking_keys() -> None:
     # Scan 2: active tab is another chat, sidebar row c_demo needs attention and matches title "Demo"
     other_main_no_card = (
         '- [1] AXWindow "Gemini - Other"\n'
-        '  - [2] AXButton (Demo 需要注意) [id=sidebar.conversation.c_demo actions=[press]]\n'
+        "  - [2] AXButton (Demo 需要注意) [id=sidebar.conversation.c_demo actions=[press]]\n"
         '  - [3] AXButton (Neon，选择模型) [id=tab_stop_model_selector custom_actions=["Neon"]]'
     )
     # Sidebar switch lands on c_demo with Helium + approval card -> refused via shared title key
     sidebar_helium_card = (
         '- [1] AXWindow "Gemini - Demo"\n'
         '  - [2] AXButton (Helium，选择模型) [id=tab_stop_model_selector custom_actions=["Helium"]]\n'
-        '  - [3] AXGroup (Approve action)\n'
-        '    - [4] AXStaticText (Allow access to folder on your machine)\n'
-        '    - [5] AXButton (Cancel) [actions=[press]]\n'
-        '    - [6] AXButton (Allow) [actions=[press]]'
+        "  - [3] AXGroup (Approve action)\n"
+        "    - [4] AXStaticText (Allow access to folder on your machine)\n"
+        "    - [5] AXButton (Cancel) [actions=[press]]\n"
+        "    - [6] AXButton (Allow) [actions=[press]]"
     )
     backend = _FakeBackend(
         windows,
@@ -320,4 +309,3 @@ def test_main_tab_and_sidebar_share_tracking_keys() -> None:
     assert res.actions == []
     assert backend.clicks == ["s2:2"]
     assert "model_downgraded_to_helium" in res.skipped_reasons
-

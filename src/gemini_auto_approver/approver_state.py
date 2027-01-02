@@ -35,7 +35,18 @@ OPERATIONAL_WARNING_SKIP_REASONS = frozenset(
         "secondary_window_unavailable",
     }
 )
-WARNED_SKIP_REASONS = STALL_SKIP_REASONS | CARD_REJECTION_SKIP_REASONS | OPERATIONAL_WARNING_SKIP_REASONS
+TERMINAL_NON_APPROVABLE_SKIP_REASONS = frozenset(
+    {
+        "closed_mandate_card",
+        "enterprise_denied_eecc",
+    }
+)
+WARNED_SKIP_REASONS = (
+    STALL_SKIP_REASONS
+    | CARD_REJECTION_SKIP_REASONS
+    | OPERATIONAL_WARNING_SKIP_REASONS
+    | TERMINAL_NON_APPROVABLE_SKIP_REASONS
+)
 DEFAULT_MAX_DEDUP_ENTRIES = 1024
 DEFAULT_MAX_STATE_BYTES = 2_097_152
 _SYSTEM_ROOTS = frozenset({"/", "/tmp", "/var", "/private", "/private/tmp", "/private/var"})

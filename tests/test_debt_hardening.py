@@ -18,13 +18,9 @@ from gemini_auto_approver.macos_ax import NativeAXRuntime
 
 
 def test_extract_selected_model_matches_quoted_axbutton_title() -> None:
+    assert extract_selected_model('- [5] AXButton "Helium" [id=tab_stop_model_selector actions=press]') == "helium"
     assert (
-        extract_selected_model('- [5] AXButton "Helium" [id=tab_stop_model_selector actions=press]')
-        == "helium"
-    )
-    assert (
-        extract_selected_model('- [5] AXButton "Neon，选择模型" [id=tab_stop_model_selector actions=press]')
-        == "neon"
+        extract_selected_model('- [5] AXButton "Neon，选择模型" [id=tab_stop_model_selector actions=press]') == "neon"
     )
     assert (
         extract_selected_model('- [5] AXButton "Carbon, Select model" [id=tab_stop_model_selector actions=press]')
@@ -283,7 +279,7 @@ def test_newest_diagnostic_log_ignores_vanished_file_on_stat(tmp_path: Path, mon
 
     monkeypatch.setattr(Path, "stat", flaky_stat)
     assert _newest_diagnostic_log(tmp_path) == good
-    assert is_excluded_approval_button('AXButton (Neon) [id=tab_stop_model_selector]', "neon") is True
+    assert is_excluded_approval_button("AXButton (Neon) [id=tab_stop_model_selector]", "neon") is True
 
 
 def test_execute_approval_verify_retries_once_when_card_finishes_animating_out() -> None:

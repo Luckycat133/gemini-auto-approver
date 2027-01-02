@@ -14,6 +14,7 @@ from .card_matcher import (
     LOCAL_CARD_QUERY,
     LOCAL_MACHINE_CARD_RE,
     LOCAL_QUERY_TERMS,
+    classify_terminal_non_approvable_card,
     current_conversation_id,
     find_approval_button,
     find_local_approval_button,
@@ -114,6 +115,10 @@ def match_approval_button(
     """Match an approval button in an accessibility tree according to approver config."""
     if truncated:
         skipped_reasons.append("tree_truncated")
+        return None
+    terminal_reason = classify_terminal_non_approvable_card(tree)
+    if terminal_reason is not None:
+        skipped_reasons.append(terminal_reason)
         return None
     config = approver_obj.config
     prefer = config.prefer_conversation_allow

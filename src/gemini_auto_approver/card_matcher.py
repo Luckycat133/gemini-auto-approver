@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from gemini_auto_approver.card_guards import (
+    TERMINAL_CARD_REASON_CLOSED_MANDATE,
+    TERMINAL_CARD_REASON_ENTERPRISE_DENIED_EECC,
     _extract_card_groups_with_buttons,
+    classify_terminal_card_payload,
+    classify_terminal_non_approvable_card,
     extract_card_groups,
     is_excluded_approval_button,
     is_question_group,
@@ -34,11 +38,13 @@ from gemini_auto_approver.card_patterns import (
     AX_SIDEBAR_CONV_RE,
     AX_WINDOW_TITLE_RE,
     CHROME_OR_MODEL_LABELS,
+    CLOSED_MANDATE_CARD_RE,
     COMBINED_QUERY,
     CONVERSATION_ALLOW,
     DENY_LABELS,
     DESTRUCTIVE_ACTION_RE,
     DESTRUCTIVE_CARD_CONTEXT_RE,
+    ENTERPRISE_DENIED_EECC_RE,
     EXCLUDED_BUTTON_ID_RE,
     EXCLUDED_BUTTON_LABEL_RE,
     EXTENDED_ALLOW,
@@ -81,11 +87,13 @@ __all__ = [
     "AX_SIDEBAR_CONV_RE",
     "AX_WINDOW_TITLE_RE",
     "CHROME_OR_MODEL_LABELS",
+    "CLOSED_MANDATE_CARD_RE",
     "COMBINED_QUERY",
     "CONVERSATION_ALLOW",
     "DENY_LABELS",
     "DESTRUCTIVE_ACTION_RE",
     "DESTRUCTIVE_CARD_CONTEXT_RE",
+    "ENTERPRISE_DENIED_EECC_RE",
     "EXCLUDED_BUTTON_ID_RE",
     "EXCLUDED_BUTTON_LABEL_RE",
     "EXTENDED_ALLOW",
@@ -97,6 +105,8 @@ __all__ = [
     "NON_CARD_GROUP_RE",
     "QUESTION_WIDGET_RE",
     "SKIP_LABELS",
+    "TERMINAL_CARD_REASON_CLOSED_MANDATE",
+    "TERMINAL_CARD_REASON_ENTERPRISE_DENIED_EECC",
     "_CONFIRM_SHORTCUT_RE",
     "_ESCAPE_SHORTCUT_RE",
     "_RESOLVED_CARD_MARKER_RE",
@@ -107,6 +117,8 @@ __all__ = [
     "_parse_button_entries",
     "_select_button_entries",
     "_strip_shortcut_hints",
+    "classify_terminal_card_payload",
+    "classify_terminal_non_approvable_card",
     "current_conversation_id",
     "extract_card_groups",
     "extract_selected_model",
@@ -145,6 +157,8 @@ def find_approval_button(
     if not allow_delete_group and AX_DELETE_GROUP_RE.search(tree_markdown):
         return None
     if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
+        return None
+    if classify_terminal_non_approvable_card(tree_markdown) is not None:
         return None
     prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
     kwargs = dict(

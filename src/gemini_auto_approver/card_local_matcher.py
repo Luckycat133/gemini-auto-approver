@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .card_guards import is_question_group
+from .card_guards import classify_terminal_non_approvable_card, is_question_group
 from .card_patterns import (
     _ZERO_WIDTH_CONTROL_RE,
     AX_DELETE_GROUP_RE,
@@ -145,6 +145,8 @@ def find_local_approval_button(
         return None
     if DESTRUCTIVE_CARD_CONTEXT_RE.search(tree_markdown):
         return None
+    if classify_terminal_non_approvable_card(tree_markdown) is not None:
+        return None
     prefer = prefer_conversation_allow_enabled() if prefer_conversation_allow is None else prefer_conversation_allow
     current = current_conversation_id(tree_markdown) if prefer or target_chat_id is not None else None
     if target_chat_id is not None and current != target_chat_id:
@@ -152,9 +154,7 @@ def find_local_approval_button(
     lines = tree_markdown.splitlines()
     groups, leaf_groups = _collect_local_candidate_groups(lines)
     candidate_groups: list[tuple[str, list[tuple[int, str, bool, bool]]]] = [
-        (merged, _parse_button_entries(merged))
-        for chunks in groups.values()
-        if (merged := "\n".join(chunks))
+        (merged, _parse_button_entries(merged)) for chunks in groups.values() if (merged := "\n".join(chunks))
     ] + leaf_groups
     found: tuple[str, str] | None = None
     for group, group_entries in candidate_groups:
@@ -163,8 +163,7 @@ def find_local_approval_button(
         if skip_questions and is_question_group(group):
             continue
         has_local_text = any(
-            not _is_resolved_historical_line(ln)
-            and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", ln))
+            not _is_resolved_historical_line(ln) and LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", ln))
             for ln in group.splitlines()
         )
         has_shortcut_card = (

@@ -139,6 +139,14 @@ NON_CARD_GROUP_RE = re.compile(
     r"(?:id=sidebar\.conversation\.|id=tab_stop_model_selector\b|id=mic_button\b|\bAXTextArea\b|\bAXOutline\b)",
     re.IGNORECASE,
 )
+CLOSED_MANDATE_CARD_RE = re.compile(
+    r"\b(?:RemyClosedMandateCard|remy_closed_mandate_card|closed_mandate_card)\b",
+    re.IGNORECASE,
+)
+ENTERPRISE_DENIED_EECC_RE = re.compile(
+    r"\b(?:workspaceDeniedByEecc|workspace_denied_by_eecc|denied_by_eecc)\b",
+    re.IGNORECASE,
+)
 
 APPROVAL_QUERY = (
     "Esc|⎋|⌘|"
@@ -189,9 +197,11 @@ __all__ = [
     "AX_SHORTCUT_SUFFIX_RE",
     "AX_SIDEBAR_CONV_RE",
     "AX_WINDOW_TITLE_RE",
+    "CLOSED_MANDATE_CARD_RE",
     "COMBINED_QUERY",
     "DESTRUCTIVE_ACTION_RE",
     "DESTRUCTIVE_CARD_CONTEXT_RE",
+    "ENTERPRISE_DENIED_EECC_RE",
     "EXCLUDED_BUTTON_ID_RE",
     "EXCLUDED_BUTTON_LABEL_RE",
     "LOCAL_CARD_QUERY",

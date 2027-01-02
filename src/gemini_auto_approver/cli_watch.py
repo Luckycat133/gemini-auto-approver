@@ -13,7 +13,13 @@ from typing import Any
 from . import __version__
 from .app_health import GeminiAppHealthMonitor, HealthCheckResult
 from .approver_state import ApproverConfig, ScanResult, WatchWarningThrottler
-from .cli_config import _parse_float, _validate_strict_positive_finite
+from .cli_config import _parse_float
+from .cli_contract import (
+    ErrorKind,
+    enrich_json_payload,
+    infer_scan_error_kind,
+    validate_positive_finite_option,
+)
 from .cli_format import _emit_line, _format_scan_text, _timestamp
 from .cua_driver import APP_NAME, BUNDLE_ID
 
@@ -51,22 +57,17 @@ def _configure_watch_logging() -> logging.Logger:
 def _parse_watch_timing(
     args: argparse.Namespace,
     file_cfg: dict[str, Any],
-    parser: argparse.ArgumentParser,
 ) -> tuple[float, float]:
     raw_interval = args.interval if args.interval is not None else file_cfg.get("interval", 3.0)
     if isinstance(raw_interval, int | float) and not isinstance(raw_interval, bool):
-        try:
-            _validate_strict_positive_finite(float(raw_interval), "interval")
-        except ValueError as exc:
-            parser.error(str(exc))
+        err_kind = ErrorKind.MISUSE if args.interval is not None else ErrorKind.CONFIG_INVALID
+        validate_positive_finite_option(float(raw_interval), "interval", error_kind=err_kind)
     interval = _parse_float(raw_interval, 3.0, minimum=0.2)
 
     raw_max_backoff = args.max_backoff if args.max_backoff is not None else file_cfg.get("max_backoff", 15.0)
     if isinstance(raw_max_backoff, int | float) and not isinstance(raw_max_backoff, bool):
-        try:
-            _validate_strict_positive_finite(float(raw_max_backoff), "max_backoff")
-        except ValueError as exc:
-            parser.error(str(exc))
+        err_kind = ErrorKind.MISUSE if args.max_backoff is not None else ErrorKind.CONFIG_INVALID
+        validate_positive_finite_option(float(raw_max_backoff), "max_backoff", error_kind=err_kind)
     max_backoff_seconds = _parse_float(raw_max_backoff, 15.0, minimum=0.2)
     return interval, max_backoff_seconds
 
@@ -98,9 +99,10 @@ def _run_watch_command(
     approver: Any,
     selected_backend: str,
     parser: argparse.ArgumentParser,
+    before_click: Any = None,
 ) -> int:
     _configure_watch_logging()
-    interval, max_backoff_seconds = _parse_watch_timing(args, file_cfg, parser)
+    interval, max_backoff_seconds = _parse_watch_timing(args, file_cfg)
     if not args.as_json:
         _emit_line(
             f"[{_timestamp()}] gemini-auto-approve v{__version__} watching {app_config.app_name} "
@@ -124,26 +126,25 @@ def _run_watch_command(
             print(msg, file=sys.stderr if args.as_json else sys.stdout, flush=True)
             return
         if hr.status in {"restarted", "restart_failed"}:
-            if not args.as_json:
-                verb = "restarted" if hr.restarted else "failed to restart"
-                print(
-                    f"[{_timestamp()}] AUTO-HEAL: {verb} Gemini.app after persistent iRPC error "
-                    f"({hr.reason}, reg_fail={hr.register_failures}, total_code14={hr.total_failures})",
-                    flush=True,
-                )
-        elif hr.status in {"deferred_frontmost", "deferred_offline"} and not args.as_json:
+            verb = "restarted" if hr.restarted else "failed to restart"
+            msg = (
+                f"[{_timestamp()}] AUTO-HEAL: {verb} Gemini.app after persistent iRPC error "
+                f"({hr.reason}, reg_fail={hr.register_failures}, total_code14={hr.total_failures})"
+            )
+            print(msg, file=sys.stderr if args.as_json else sys.stdout, flush=True)
+        elif hr.status in {"deferred_frontmost", "deferred_offline"}:
             now_m = time.monotonic()
             if now_m - last_heal_defer_log.get(hr.status, -math.inf) >= 300.0:
                 last_heal_defer_log[hr.status] = now_m
-                print(
-                    f"[{_timestamp()}] AUTO-HEAL: Gemini.app iRPC wedged ({hr.reason}), "
-                    f"deferring restart ({hr.status})",
-                    flush=True,
+                msg = (
+                    f"[{_timestamp()}] AUTO-HEAL: Gemini.app iRPC wedged ({hr.reason}), deferring restart ({hr.status})"
                 )
+                print(msg, file=sys.stderr if args.as_json else sys.stdout, flush=True)
 
     def _emit(res: ScanResult) -> None:
         if args.as_json:
-            _emit_line(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
+            payload = enrich_json_payload(res.to_dict(), error_kind=infer_scan_error_kind(res))
+            _emit_line(json.dumps(payload, ensure_ascii=False), flush=True)
             _maybe_run_health_check()
             return
         if res.actions:
@@ -164,5 +165,6 @@ def _run_watch_command(
         dry_run=app_config.dry_run,
         target_chat_id=args.chat_id,
         on_scan=_emit,
+        before_click=before_click,
     )
     return 0

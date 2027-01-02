@@ -428,9 +428,10 @@ def test_grant_access_cards_locales_and_historical_exclusion():
         '  - [13] AXButton "允许一次" [actions=press]\n'
         '  - [14] AXButton "始终允许" [actions=press]\n'
     )
-    assert find_local_approval_button(
-        zh_cn_persistent_card, "s2", prefer_persistent_allow=True
-    ) == ("s2:14", "始终允许")
+    assert find_local_approval_button(zh_cn_persistent_card, "s2", prefer_persistent_allow=True) == (
+        "s2:14",
+        "始终允许",
+    )
 
     zh_tw_card = (
         '- [0] AXWindow "Gemini - Test"\n'
@@ -442,7 +443,7 @@ def test_grant_access_cards_locales_and_historical_exclusion():
 
     en_card = (
         '- [0] AXWindow "Gemini - Test"\n'
-        '  - AXStaticText = "Grant access to \"Blender.app\"?"\n'
+        '  - AXStaticText = "Grant access to "Blender.app"?"\n'
         '  - [30] AXButton "Deny" [actions=press]\n'
         '  - [31] AXButton "Allow" [actions=press]\n'
     )
@@ -465,4 +466,3 @@ def test_grant_access_cards_locales_and_historical_exclusion():
     ):
         folded = sample.casefold()
         assert any(term.casefold() in folded for term in query_terms)
-

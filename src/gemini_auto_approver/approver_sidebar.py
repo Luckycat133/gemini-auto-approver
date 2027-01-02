@@ -10,7 +10,7 @@ from .approver_actions import (
     record_unverified_card,
     unverified_card_key,
 )
-from .approver_state import ApprovalAction, ScanResult
+from .approver_state import TERMINAL_NON_APPROVABLE_SKIP_REASONS, ApprovalAction, ScanResult
 from .card_matcher import (
     _ZERO_WIDTH_CONTROL_RE,
     LOCAL_MACHINE_CARD_RE,
@@ -147,6 +147,9 @@ def settle_sidebar_candidate(
         )
         if found_sub is not None:
             break
+        if any(reason in TERMINAL_NON_APPROVABLE_SKIP_REASONS for reason in attempt_skips):
+            skipped_reasons.extend(attempt_skips)
+            break
         title_changed = bool(sub_title and prev_title is not None and sub_title != prev_title)
         # If Gemini.app is busy rendering a long chat, wait for the window title
         # to flip plus one extra tick so SwiftUI finishes mounting the card.
@@ -237,18 +240,16 @@ def scan_sidebar_candidates(
             if approver_obj.config.switch_delay_seconds > 0:
                 approver_obj._sleep(approver_obj.config.switch_delay_seconds)
 
-            sub_snap, sub_tree, sub_title, found_sub, any_window_state, aborted_frontmost = (
-                settle_sidebar_candidate(
-                    approver_obj,
-                    pid=pid,
-                    wid=wid,
-                    cid=cid,
-                    query=query,
-                    target_chat_id=target_chat_id,
-                    use_local=use_local,
-                    prev_title=prev_title,
-                    skipped_reasons=result.skipped_reasons,
-                )
+            sub_snap, sub_tree, sub_title, found_sub, any_window_state, aborted_frontmost = settle_sidebar_candidate(
+                approver_obj,
+                pid=pid,
+                wid=wid,
+                cid=cid,
+                query=query,
+                target_chat_id=target_chat_id,
+                use_local=use_local,
+                prev_title=prev_title,
+                skipped_reasons=result.skipped_reasons,
             )
             if aborted_frontmost:
                 break
@@ -260,6 +261,7 @@ def scan_sidebar_candidates(
                 elif (
                     use_local
                     and sub_tree is not None
+                    and not any(r in TERMINAL_NON_APPROVABLE_SKIP_REASONS for r in result.skipped_reasons[-1:])
                     and not LOCAL_MACHINE_CARD_RE.search(_ZERO_WIDTH_CONTROL_RE.sub("", sub_tree))
                 ):
                     result.skipped_reasons.append("candidate_missing_local_machine_context")

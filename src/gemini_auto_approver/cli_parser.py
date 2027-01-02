@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from typing import Any
 
 from . import __version__
 from .cli_config import DEFAULT_CONFIG_PATH
+from .cli_contract import JSON_SCHEMA_VERSION
 from .cua_driver import APP_NAME
 
 __all__ = [
@@ -13,6 +15,23 @@ __all__ = [
     "_add_target_args",
     "build_parser",
 ]
+
+
+class _JsonSchemaVersionAction(argparse.Action):
+    """Print machine-readable JSON schema version and exit 0."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, **kwargs: Any) -> None:
+        super().__init__(option_strings=option_strings, dest=dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        print(JSON_SCHEMA_VERSION)
+        parser.exit(0)
 
 
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
@@ -32,6 +51,11 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
 def _add_common_scan_args(parser: argparse.ArgumentParser) -> None:
     _add_target_args(parser)
     parser.add_argument("--dry-run", action="store_true", help="Scan and report matching cards without clicking.")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Prompt for confirmation before each click (requires a TTY; fails fast with exit 2 otherwise).",
+    )
     parser.add_argument(
         "--prefer-conversation-allow",
         action=argparse.BooleanOptionalAction,
@@ -98,9 +122,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--json-schema-version",
+        action=_JsonSchemaVersionAction,
+        help="Print the machine-readable JSON output schema version and exit.",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    once_parser = subparsers.add_parser("once", help="Run a single scan-and-approve pass.")
+    once_parser = subparsers.add_parser(
+        "once",
+        aliases=("scan", "approve"),
+        help="Run a single scan-and-approve pass.",
+    )
     _add_common_scan_args(once_parser)
 
     watch_parser = subparsers.add_parser("watch", help="Continuously poll and auto-approve confirmation cards.")
@@ -124,6 +157,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_scan_args(watch_parser)
 
-    doctor_parser = subparsers.add_parser("doctor", help="Check the selected Accessibility backend and target app.")
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        aliases=("status",),
+        help="Check the selected Accessibility backend and target app.",
+    )
     _add_target_args(doctor_parser)
     return parser
